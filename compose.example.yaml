@@ -1,0 +1,17 @@
+# Nach compose.yaml kopieren, Passwort und Adresse ändern, dann: docker compose up -d --build
+services:
+  bierdeckel:
+    build: .
+    restart: unless-stopped
+    environment:
+      APP_PASSWORD: bitte-aendern
+      BASE_URL: http://localhost:8000   # unter dieser Adresse öffnen du und deine Agents die Bretter
+      OWNER_NAME: Chef                  # so nennen dich die Agents
+    ports:
+      - "8000:8000"
+    volumes:
+      - daten:/data
+    security_opt:
+      - no-new-privileges:true
+volumes:
+  daten:

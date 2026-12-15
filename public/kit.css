@@ -1,0 +1,15 @@
+/* Grundausstattung für HTML-Entwürfe der Agents. Alles lässt sich überschreiben. */
+@font-face { font-family: 'Bricolage Grotesque'; src: url(/fonts/bricolage-grotesque-latin-wght-normal.woff2) format('woff2'); font-weight: 200 800 }
+@font-face { font-family: 'Instrument Sans'; src: url(/fonts/instrument-sans-latin-wght-normal.woff2) format('woff2'); font-weight: 400 700 }
+:root { color-scheme: light; --bg: #ffffff; --card: #ffffff; --raised: #f2f3f5; --ink: #17181b; --ink-2: #50545b; --ink-3: #6c7078; --line: rgb(23 24 27 / .12); --blue: #257de0; --orange: #f47230; --teal: #00b894; --yellow: #f2a600; --pink: #ee7fac; --green: #008a17; --violet: #6a4ce2; --red: #ec4647 }
+:root[data-theme=dark] { color-scheme: dark; --bg: #1b1c1f; --card: #1b1c1f; --raised: #292b30; --ink: #f0f0f1; --ink-2: #b4b7bd; --ink-3: #959aa2; --line: rgb(240 240 241 / .14); --blue: #338ced; --orange: #e76624; --teal: #00a888; --yellow: #d28e05; --pink: #e24d8b; --green: #0aac23; --violet: #9887ef; --red: #eb6263 }
+* { box-sizing: border-box }
+body { margin: 0; padding: 20px; background: var(--bg); color: var(--ink); font: 15px/1.5 'Instrument Sans', system-ui, sans-serif; -webkit-font-smoothing: antialiased }
+h1, h2, h3, h4 { font-family: 'Bricolage Grotesque', system-ui, sans-serif; font-weight: 650; line-height: 1.2; margin: 0 0 8px; text-wrap: balance }
+h1 { font-size: 28px } h2 { font-size: 21px } h3 { font-size: 17px }
+p { margin: 0 0 12px }
+button { font: inherit; font-weight: 550; color: var(--bg); background: var(--ink); border: 0; border-radius: 10px; padding: 9px 16px; cursor: pointer }
+input, select, textarea { font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px }
+input[type=range], input[type=checkbox], input[type=radio] { accent-color: var(--ink); padding: 0 }
+table { border-collapse: collapse; width: 100% } th, td { text-align: left; padding: 8px 12px 8px 0; border-bottom: 1px solid var(--line) }
+canvas, svg, img { display: block; max-width: 100% }

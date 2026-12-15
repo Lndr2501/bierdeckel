@@ -1,0 +1,7 @@
+.git
+test
+docs
+data
+*.md
+.env
+compose*.yaml
