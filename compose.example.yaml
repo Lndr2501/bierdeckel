@@ -7,11 +7,16 @@ services:
       APP_PASSWORD: bitte-aendern
       BASE_URL: http://localhost:8000   # unter dieser Adresse öffnen du und deine Agents die Bretter
       OWNER_NAME: Chef                  # so nennen dich die Agents
+      VOICE_URL: http://stimme:8100     # weglassen, wenn du keine Stimme willst
     ports:
       - "8000:8000"
     volumes:
       - daten:/data
     security_opt:
       - no-new-privileges:true
+  # Liest den Film vor. Läuft ohne Grafikkarte, braucht rund 1 GB RAM und lädt beim Bauen 400 MB.
+  stimme:
+    build: ./voice
+    restart: unless-stopped
 volumes:
   daten:

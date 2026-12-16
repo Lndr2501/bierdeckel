@@ -94,7 +94,7 @@ curl -sS ${head} ${api}/think -d '{"text":"Der Login ist der Knackpunkt, ich suc
 Karte anlegen (Antwort: \`{"ok":true,"id":"k1","seq":12}\`):
 \`\`\`bash
 curl -sS ${head} ${api}/cards --data-binary @- <<'EOF'
-{"kind":"options","section":"Login","title":"Wie meldest du dich an?","options":[
+{"kind":"options","section":"Login","title":"Wie meldest du dich an?","speak":"Hier brauche ich dich. Ein einziges Passwort ist schnell gebaut, ein Passkey ist bequemer. Ich würde klein anfangen.","options":[
   {"title":"Ein Passwort","text":"Ein Feld, fertig.","pros":["In einer Stunde gebaut"],"cons":["Jeder hat dasselbe"],"recommended":true},
   {"title":"Passkey","pros":["Kein Passwort nötig"],"cons":["Mehr Aufwand beim Gerätewechsel"]}
 ]}
@@ -141,6 +141,7 @@ Für alle gilt zusätzlich:
 - \`id\`: eigener Name wie \`"login-idee"\`, sonst vergibt das Brett einen
 - \`to\`: Pfeil zu einer Karte, die es schon gibt, z. B. \`"to":[{"id":"k3","label":"löst"}]\`
 - \`wide\`: true oder false, ob die Karte die ganze Breite nimmt
+- \`speak\`: was dazu gesprochen wird. ${owner} schaut das Brett oft als Film an: Die Kamera fliegt von Karte zu Karte, eine Stimme erzählt. Schreib ein bis drei kurze Sätze so, wie du es jemandem neben dir erklären würdest, der das Bild gerade sieht: was daran wichtig ist und was daraus folgt, nicht noch einmal den Kartentext. Keine Abkürzungen, kein Markdown. Ohne \`speak\` liest die Stimme Titel und Anfang der Karte vor.
 
 ### So sehen deine Grafiken gut aus
 

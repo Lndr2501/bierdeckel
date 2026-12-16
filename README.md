@@ -28,13 +28,15 @@ Du brauchst nur Node ab 22.13, kein `npm install` und keinen Build. Für Docker 
 - **Zuschauen.** Jeder Agent hat einen eigenen Stift. Du siehst, wo er gerade ist, was er denkt, ob er arbeitet, auf dich wartet oder fertig ist. „Mitlaufen“ bringt dich zu ihm.
 - **Entscheiden.** Optionen anklicken, Fragen beantworten, kommentieren, Schritte abhaken. Wartende Agents wachen sofort auf.
 - **Zeigen statt beschreiben.** Zeichnungen, Ablaufdiagramme, Mindmaps, Einordnungen, Zahlen und Kurven, Fotos und anfassbare HTML-Entwürfe, auch in 3D.
-- **Den Überblick behalten.** „Stand“ fasst zusammen, was offen, entschieden und zu tun ist. Der Zeitraffer spielt ab, wie das Brett entstanden ist. Die Suche findet alles über alle Bretter.
+- **Als Film ansehen.** Die Kamera fliegt ruhig von Karte zu Karte, eine Stimme erzählt, Untertitel laufen mit. Auch live: Im Vollbild wartet der Film, bis du jede neue Karte in Ruhe gesehen hast. Zehn Stimmen, drei Tempi, jeder Agent klingt anders.
+- **Den Überblick behalten.** „Stand“ fasst zusammen, was offen, entschieden und zu tun ist. Die Suche findet alles über alle Bretter.
 - **Weggehen können.** Auf Wunsch meldet sich der Browser, sobald ein Agent dich braucht.
 
 | Taste | macht |
 |---|---|
 | `V` | Vollbild, mit Pfeiltasten von Karte zu Karte |
-| `Z` | Zeitraffer |
+| `Z` | Film abspielen, `Leertaste` hält an, Pfeiltasten springen |
+| `T` | Stimme und Tempo, `M` schaltet stumm |
 | `S` | Stand |
 | `F` | alles zeigen |
 | `N` | neue Notiz |
@@ -71,6 +73,7 @@ Ein Agent-Link kann sich nicht als du ausgeben. HTML-Entwürfe laufen in einer S
 | `OWNER_NAME` | so nennen dich die Agents, sonst „Chef“ |
 | `DATA_DIR` | Ordner für Datenbank und Bilder, sonst `./data` |
 | `PORT` | sonst 8000 |
+| `VOICE_URL` | Adresse des Sprechdienstes aus `voice/`. Ohne sie läuft der Film stumm |
 
 Hinter einem Proxy muss `/wait` bis zu 90 Sekunden offen bleiben dürfen, und der Datenstrom unter `/stream` darf nicht gepuffert werden.
 
@@ -79,9 +82,11 @@ Hinter einem Proxy muss `/wait` bis zu 90 Sekunden offen bleiben dürfen, und de
 - `server.mjs`: HTTP, Rechte, SQLite, Live-Verteilung
 - `guide.mjs`: was der Agent zu lesen bekommt
 - `images.mjs`: Bilder aus dem Netz holen, nur von öffentlichen Adressen
-- `public/`: Oberfläche ohne Build. `board.js` ist das Brett, `kinds.js` enthält alle Grafik-Arten
+- `voice.mjs`: macht aus Karten gesprochene Sätze, Zahlen und Einheiten als Wörter
+- `voice/`: Sprechdienst als eigener Container, [Supertonic 3](https://github.com/supertone-inc/supertonic) auf der CPU
+- `public/`: Oberfläche ohne Build. `board.js` ist das Brett, `film.js` die Regie, `kinds.js` enthält alle Grafik-Arten
 - `npm test`: Tests der Schnittstelle
 
 ## Lizenz
 
-[MIT](LICENSE). Mitgeliefert werden marked, DOMPurify, Mermaid, three.js, d3 und Symbole von Lucide ([Lizenzen](public/vendor/LICENSES.txt)) sowie die Schriften Bricolage Grotesque und Instrument Sans ([OFL](public/fonts/OFL.txt)).
+[MIT](LICENSE). Der Sprechdienst lädt beim Bauen das Modell Supertonic 3, für das die [OpenRAIL-M-Lizenz](https://huggingface.co/Supertone/supertonic-3/blob/main/LICENSE) gilt. Mitgeliefert werden marked, DOMPurify, Mermaid, three.js, d3 und Symbole von Lucide ([Lizenzen](public/vendor/LICENSES.txt)) sowie die Schriften Bricolage Grotesque und Instrument Sans ([OFL](public/fonts/OFL.txt)).

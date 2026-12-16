@@ -6,7 +6,9 @@ import { readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { deflateSync, crc32 } from 'node:zlib'
+import http from 'node:http'
 import { isPublic } from '../images.mjs'
+import { narrate, spoken } from '../voice.mjs'
 
 // 2 × 3 Pixel großes, gültiges PNG
 const chunk = (type, data) => {
@@ -20,8 +22,17 @@ const PNG = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), chunk('IHDR',
 
 const PORT = 18900 + Math.floor(Math.random() * 500)
 const B = `http://127.0.0.1:${PORT}`
-const proc = spawn(process.execPath, ['server.mjs'], { cwd: path.join(import.meta.dirname, '..'), env: { ...process.env, PORT, BASE_URL: B, APP_PASSWORD: 'geheim', OWNER_NAME: 'Mia', DATA_DIR: mkdtempSync(path.join(tmpdir(), 'db-')) }, stdio: ['ignore', 'ignore', 'inherit'] })
-test.after(() => proc.kill())
+// Sprechdienst zum Testen: merkt sich, was er sagen soll.
+const heard = []
+const voice = http.createServer(async (req, res) => {
+	let text = ''
+	for await (const part of req) text += part
+	heard.push(JSON.parse(text))
+	res.writeHead(200, { 'Content-Type': 'audio/mpeg', 'X-Seconds': '2.5' }).end('ton')
+})
+await new Promise(r => voice.listen(0, '127.0.0.1', r))
+const proc = spawn(process.execPath, ['server.mjs'], { cwd: path.join(import.meta.dirname, '..'), env: { ...process.env, PORT, BASE_URL: B, APP_PASSWORD: 'geheim', OWNER_NAME: 'Mia', VOICE_URL: `http://127.0.0.1:${voice.address().port}`, TMPDIR: mkdtempSync(path.join(tmpdir(), 'stimme-')), DATA_DIR: mkdtempSync(path.join(tmpdir(), 'db-')) }, stdio: ['ignore', 'ignore', 'inherit'] })
+test.after(() => { proc.kill(); voice.close() })
 
 let cookie, id, key
 const owner = (p, method = 'GET', body) => fetch(B + p, { method, headers: { cookie, 'Content-Type': 'application/json' }, body: body && JSON.stringify(body) })
@@ -257,4 +268,32 @@ test('Brett kopieren, suchen, Schritte abhaken', async () => {
 	assert.equal((await owner(`/api/b/${copy.id}/files/${file}`)).status, 200)
 	assert.equal((await agent('/cards', 'POST', { text: 'neu' })).status, 201)
 	assert.equal((await json(owner(`/api/b/${copy.id}`))).cards.length, a.cards.length, 'Kopie und Original sind getrennt')
+})
+
+test('Stimme: spricht die Karte, merkt sich den Ton, nur mit Zugang', async () => {
+	await agent('/cards', 'POST', { id: 'ton', kind: 'stats', title: 'Ergebnis', stats: [{ value: '650 kWh', label: 'im Jahr' }] })
+	const r = await json(agent('/voice?card=ton&voice=M1'))
+	assert.equal(r.text, 'Ergebnis. 650 kWh im Jahr.')
+	assert.equal(r.seconds, 2.5)
+	assert.equal(Buffer.from(r.audio, 'base64').toString(), 'ton')
+	assert.deepEqual(heard.at(-1), { text: 'Ergebnis. sechshundertfünfzig Kilowattstunden im Jahr.', voice: 'M1', speed: 1 })
+	const n = heard.length
+	await agent('/voice?card=ton&voice=M1')
+	assert.equal(heard.length, n, 'Beim zweiten Mal aus dem Vorrat')
+	await agent('/cards/ton', 'PATCH', { speak: 'So viel kommt raus.' })
+	assert.equal((await json(agent('/voice?card=ton&voice=M1'))).text, 'So viel kommt raus.')
+	assert.equal((await agent('/voice?card=ton&voice=X')).status, 404)
+	assert.equal((await fetch(`${B}/api/b/${id}/voice?card=ton`)).status, 401)
+})
+
+test('Stimme: Zahlen und Zeichen werden Wörter', () => {
+	for (const [a, b] of [
+		['14,90 € statt 1.240 €', 'vierzehn Euro neunzig statt tausendzweihundertvierzig Euro'],
+		['3–5 Tage, ca. 40 % mehr', 'drei bis fünf Tage, circa vierzig Prozent mehr'],
+		['2,9 Jahre, 1 Modul, 21 V', 'zwei Komma neun Jahre, ein Modul, einundzwanzig Volt'],
+		['Am 15.12.2026 um 14:32', 'Am fünfzehnten Dezember zweitausendsechsundzwanzig um vierzehn Uhr zweiunddreißig'],
+		['Strom → Netz & Akku', 'Strom, dann Netz und Akku'],
+	]) assert.equal(spoken(a), b)
+	assert.equal(narrate({ kind: 'options', title: 'Was nun?', options: [{ title: 'A', pros: [] }, { title: 'B', pros: ['Billig'], recommended: true }] }), 'Was nun? Zur Wahl stehen: A und B. Mein Tipp ist: B. Billig.')
+	assert.equal(narrate({ kind: 'text', title: 'Plan', text: '- **Erstens** das\n- dann [das](https://x.de)\n\n| a | b |\n|---|---|' }), 'Plan. Erstens das. Dann das.')
 })

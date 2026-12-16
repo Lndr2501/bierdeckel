@@ -7,6 +7,7 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypt
 import { DatabaseSync } from 'node:sqlite'
 import { gzipSync } from 'node:zlib'
 import { fetchImage, measure, sniff, IMAGE_TYPES } from './images.mjs'
+import { VOICES, narrate, intro, speak } from './voice.mjs'
 import { agentGuide, workspaceGuide, boardAsText } from './guide.mjs'
 
 const PORT = Number(process.env.PORT || 8000)
@@ -279,6 +280,7 @@ function snapshot(board, who) {
 		link: linkOf(board),
 		me: who.name,
 		owner: who.owner,
+		voices: VOICES,
 		actors: board.actors,
 		presence: live,
 		sections: items.filter(i => i.type === 'section'),
@@ -401,6 +403,7 @@ function cardFields(kind, input, patch) {
 	}
 	take('title', () => str(input.title, 'title', 200, !patch && !['note', 'text', 'image'].includes(kind)))
 	take('text', () => str(input.text, 'text', 20000, kind === 'note'))
+	if (has(input, 'speak')) out.speak = str(input.speak, 'speak', 700)
 	if (!patch && kind === 'text' && !out.title && !out.text) throw bad('Die Karte braucht "title" oder "text"')
 	if (kind === 'options') {
 		take('options', () => {
@@ -645,7 +648,7 @@ const ownerOnly = who => {
 // ---------------------------------------------------------------- Auslieferung
 
 const TYPES = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.webmanifest': 'application/manifest+json' }
-const CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; frame-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+const CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src blob: data:; font-src 'self'; connect-src 'self'; frame-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 const MOCK_CSP = `sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' ${BASE}/vendor/; style-src 'unsafe-inline'; img-src data: blob:; font-src data: ${BASE}/fonts/; frame-ancestors 'self'`
 
 // Entwürfe bekommen Schrift, Farben und Grundstile des Bretts. Ganze HTML-Seiten bleiben, wie sie sind.
@@ -769,6 +772,17 @@ async function boardApi(req, res, url, board, parts) {
 			if (card.kind !== 'mock') throw new Fail(404, 'Diese Karte hat keine Vorschau')
 			res.writeHead(200, { 'Content-Type': TYPES['.html'], 'Cache-Control': 'private, max-age=3600', 'Content-Security-Policy': MOCK_CSP })
 			return res.end(frameHtml(card.html, url.searchParams.get('theme') === 'dark'))
+		}
+		// Ton für den Film: ?card=ID, ?think=Agent oder ?sample=1, sonst die Einleitung.
+		if (what === 'voice') {
+			const p = url.searchParams, voice = p.get('voice') || VOICES[0]?.id
+			if (!VOICES.some(v => v.id === voice)) throw new Fail(404, 'Diese Stimme gibt es nicht')
+			const text = p.has('card') ? narrate(getItem(board, p.get('card'), 'card', 'Karte'))
+				: p.has('think') ? liveOf(board).get(p.get('think'))?.thought || ''
+				: p.has('sample') ? `Hallo, ich bin ${VOICES.find(v => v.id === voice).name}. So klinge ich, wenn ich dir dein Brett erzähle.` : intro(board)
+			if (!text) return send(res, 200, { text: '' })
+			const { audio, seconds } = await speak(text, voice).catch(e => { throw new Fail(503, `Die Stimme ist gerade nicht erreichbar (${e.message})`) })
+			return send(res, 200, { text, seconds, audio: audio.toString('base64') })
 		}
 		if (what === 'files' && /^[a-f0-9]{24}\.(png|jpg|webp|gif)$/.test(id || '')) {
 			const file = path.join(DATA, 'files', board.id, id)

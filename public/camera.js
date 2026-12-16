@@ -26,7 +26,7 @@ export function createCamera({ world, viewport, calm, onMove, limit = v => v }) 
 		last = now
 		if (flight) {
 			const k = Math.min(1, (now - flight.start) / flight.time)
-			view = flight.at(k < 0.5 ? 4 * k ** 3 : 1 - (-2 * k + 2) ** 3 / 2)
+			view = flight.at(flight.slow ? (1 - Math.cos(Math.PI * k)) / 2 : k < 0.5 ? 4 * k ** 3 : 1 - (-2 * k + 2) ** 3 / 2)
 			if (k === 1) view = flight.to, flight = null
 		} else if (goal) {
 			// Alle drei Werte mit demselben Faktor: So bleibt der Punkt unter dem Zeiger stehen.
@@ -82,17 +82,18 @@ export function createCamera({ world, viewport, calm, onMove, limit = v => v }) 
 			spin = { x: vx * v, y: vy * v }
 			run()
 		},
-		flyTo(to, instant) {
+		// slow: {pace} für eine ruhige Fahrt wie im Film, {ms} für eine feste Dauer. Antwort: so lange dauert der Flug.
+		flyTo(to, instant, slow) {
 			stop()
-			if (instant || calm.matches) return this.set(to)
+			if (instant || calm.matches) return this.set(to), 0
 			const W = viewport.clientWidth, H = viewport.clientHeight
 			const from = view
 			const a = [(W / 2 - from.x) / from.z, (H / 2 - from.y) / from.z, W / from.z]
 			const b = [(W / 2 - to.x) / to.z, (H / 2 - to.y) / to.z, W / to.z]
 			const { at, length } = arc(a, b)
-			if (length < 0.001) return this.set(to)
+			if (length < 0.001) return this.set(to), 0
 			flight = {
-				to, start: performance.now(), time: Math.min(1500, 420 + length * 420),
+				to, slow, start: performance.now(), time: !slow ? Math.min(1500, 420 + length * 420) : slow.ms || Math.min(4200, 1500 + length * 800) * slow.pace,
 				at(k) {
 					const [cx, cy, w] = at(k)
 					const z = W / w
@@ -100,6 +101,7 @@ export function createCamera({ world, viewport, calm, onMove, limit = v => v }) 
 				},
 			}
 			run()
+			return flight.time
 		},
 	}
 }

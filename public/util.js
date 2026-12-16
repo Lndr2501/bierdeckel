@@ -88,7 +88,7 @@ export async function attempt(fn) {
 }
 
 export function dialog(title, ...content) {
-	const el = h('dialog', { onclose: () => el.remove(), onclick: e => { if (e.target === el) el.close() } },
+	const el = h('dialog', { onclose: () => { dialog.closed = performance.now(); el.remove() }, onclick: e => { if (e.target === el) el.close() } },
 		h('div.dialog-box', {}, h('header', {}, h('h2', {}, title), iconButton('x', 'Schließen', () => el.close())), ...content))
 	document.body.append(el)
 	el.showModal()

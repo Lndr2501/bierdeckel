@@ -1,6 +1,7 @@
 import { h, icon, iconButton, markdown, api, ago, clock, attempt, copy, dialog, toast, penStyle, paintPen, mark, stateOf, isBusy, isHere, since, syncClock, onTheme, themeButton } from './util.js'
 import { createCamera } from './camera.js'
 import { createMinimap } from './minimap.js'
+import { createFilm, TEMPOS } from './film.js'
 import { openSearch, onSearchKey } from './search.js'
 import { KINDS, s as svgEl } from './kinds.js'
 
@@ -21,7 +22,6 @@ export function openBoard(boardId, app) {
 	const pens = new Map() // Agent → Stift
 	let follow = localStorage.getItem('follow') !== '0'
 	let selected = null, hovered = null, editing = null, connecting = null, draft = null, drag = null
-	let hops = [], nextHop = 0, lastHop = 0 // Flüge beim Mitlaufen
 	let ready = false, version = null, fitted = false, full = false, tour = null
 	const isList = () => small.matches && !full
 	const penOf = name => penStyle(s.actors[name]?.color)
@@ -62,12 +62,22 @@ export function openBoard(boardId, app) {
 	const offline = h('div.offline', { hidden: true }, 'Verbindung weg, ich versuche es weiter')
 	const tourText = h('button.tour-text', { type: 'button', title: 'Ganzes Brett zeigen (F)', onclick: () => fit(true) })
 	const tourFollow = h('button.icon-btn', { type: 'button', title: 'Mitlaufen', 'aria-label': 'Mitlaufen', onclick: toggleFollow }, icon('locate-fixed'))
-	const playBtn = iconButton('play', 'Zeitraffer: so ist das Brett entstanden (Z)', () => replaying ? stopReplay() : replay())
+	const playBtn = iconButton('play', 'Film abspielen (Z)', () => film.active ? film.toggle() : startFilm())
+	const soundBtn = iconButton('volume-2', 'Stimme und Tempo (T)', filmDialog)
+	const captionEl = h('p.caption', { 'aria-live': 'off' })
+	const chapterEl = h('div.chapter', { hidden: true })
 	const stageBar = h('div.stage-bar', { role: 'toolbar', 'aria-label': 'Vollbild' },
 		iconButton('chevron-left', 'Zurück (Pfeil links)', () => step(-1)), tourText, iconButton('chevron-right', 'Weiter (Pfeil rechts)', () => step(1)), h('span.rule'),
-		iconButton('maximize', 'Ganzes Brett (F)', () => fit(true)), playBtn, tourFollow, iconButton('shrink', 'Vollbild beenden (Esc)', () => setFull(false)))
+		playBtn, tourFollow, soundBtn, iconButton('shrink', 'Vollbild beenden (Esc)', () => setFull(false)))
 
 	const camera = createCamera({ world, viewport, calm, onMove: moved, limit })
+	const film = createFilm({ url, captionEl, host: {
+		show: showScene, settle: settleScene, reading,
+		exists: x => x.kind !== 'card' && x.kind !== 'thought' || nodes.has(x.id),
+		busy: () => !!(editing || draft || drag || connecting || document.querySelector('dialog[open]') || document.activeElement?.closest?.('.card textarea')),
+		voiced: () => full,
+		changed: filmChanged, stopped: filmStopped,
+	} })
 	const minimap = createMinimap({ camera, viewport, rects, kindOf: id => s.sections.has(id) ? 'section' : s.cards.has(id) ? 'card' : '', colorOf: id => penOf(s.cards.get(id)?.by)['--mark'].slice(4, -1) })
 
 	if (localStorage.getItem('side') === '0' || (innerWidth < 1180 && localStorage.getItem('side') !== '1')) document.body.classList.add('no-side')
@@ -82,7 +92,7 @@ export function openBoard(boardId, app) {
 					localStorage.setItem('side', document.body.classList.toggle('no-side') ? '0' : '1')
 				}, '.canvas-only'),
 				h('button.btn.primary', { type: 'button', onclick: shareDialog }, icon('link'), h('span', {}, 'Link für Agent')))),
-		tabs, side, emptyEl, modeEl, minimap.el, tools, stageBar, offline, dropEl))
+		tabs, side, emptyEl, modeEl, minimap.el, tools, captionEl, chapterEl, stageBar, offline, dropEl))
 	showTab('board')
 	setFollow(follow)
 	setList()
@@ -135,6 +145,8 @@ export function openBoard(boardId, app) {
 		if (m.type === 'hello') {
 			if (version && version !== m.version && !editing && !draft) return location.reload()
 			version = m.version
+			film.voices = m.voices
+			filmChanged()
 			syncClock(m.now)
 			Object.assign(s, { board: m.board, actors: m.actors, presence: m.presence, me: m.me, owner: m.owner, link: m.link, events: m.events })
 			for (const [key, list] of [['sections', m.sections], ['cards', m.cards], ['links', m.links]]) {
@@ -159,7 +171,7 @@ export function openBoard(boardId, app) {
 			if (isList() && p.thought) setTimeout(placePens, 12100)
 			header()
 			placePens()
-			if (p.thought && p.card) followTo(p.card, name)
+			if (p.thought && p.card && p.doing === 'think') followTo(p.card, name, 'thought')
 		} else if (m.type === 'change') {
 			m.removed?.forEach(drop)
 			for (const i of m.items || []) put(i, m.event)
@@ -167,7 +179,7 @@ export function openBoard(boardId, app) {
 			header()
 			if (m.event) alertFor(m.event)
 			schedule()
-			if (m.event && m.event.by !== s.me && ['card', 'edit', 'comment'].includes(m.event.type)) requestAnimationFrame(() => followTo(m.event.card, m.event.by))
+			if (m.event && m.event.by !== s.me && ['card', 'edit', 'comment'].includes(m.event.type)) requestAnimationFrame(() => followTo(m.event.card, m.event.by, m.event.type === 'card' ? 'card' : 'look'))
 		}
 	}
 	setInterval(() => { header(); placePens() }, 5000)
@@ -625,9 +637,7 @@ export function openBoard(boardId, app) {
 		localStorage.setItem('follow', on ? '1' : '0')
 		followBtn.setAttribute('aria-pressed', on)
 		tourFollow.classList.toggle('on', on)
-		if (on) return
-		clearTimeout(nextHop)
-		hops = []
+		if (!on && film.mode === 'live') film.stop()
 	}
 	// Mitlaufen bringt einen immer erst zum Stift, auch wenn der Agent gerade nichts macht. Aus geht es nur, wenn man schon dort ist.
 	let followed = null
@@ -649,8 +659,7 @@ export function openBoard(boardId, app) {
 		if (!id) return
 		showTab('board')
 		followed = id
-		clearTimeout(nextHop)
-		hops = []
+		film.stop()
 		full && s.cards.has(id) ? focusOn(id, true) : show(id, true, true)
 		const el = pens.get(name)?.el
 		if (!el) return
@@ -658,27 +667,22 @@ export function openBoard(boardId, app) {
 		el.offsetWidth
 		el.classList.add('ping')
 	}
-	// Schreiben mehrere Agents gleichzeitig, bleibt die Ansicht kurz stehen, statt hin und her zu springen.
-	function followTo(id, name) {
-		if (!follow || !id || name === s.me || !nodes.has(id)) return
-		if (editing || draft || drag || connecting || document.activeElement?.closest?.('.card textarea')) return
-		hops = [...hops.filter(x => x !== id), id].slice(-2)
-		clearTimeout(nextHop)
-		nextHop = setTimeout(hop, Math.max(0, lastHop + 1400 - Date.now()))
-	}
-	function hop() {
-		const id = hops.shift()
-		if (id && nodes.has(id)) {
-			lastHop = Date.now()
-			followed = id
-			full && s.cards.has(id) ? focusOn(id) : show(id)
-		}
-		if (hops.length) nextHop = setTimeout(hop, 1400)
+	// Mitlaufen stellt jede Neuigkeit hinten an. Die Regie (film.js) zeigt sie nacheinander und lässt Zeit zum Ansehen.
+	function followTo(id, name, kind) {
+		if (!id || name === s.me || !nodes.has(id)) return
+		if (film.mode === 'film') return kind === 'card' && film.add(sceneOf(s.cards.get(id)))
+		if (!follow) return
+		const c = s.cards.get(id)
+		if (!c) return show(id)
+		if (kind === 'card') return film.add(sceneOf(c))
+		if (kind === 'thought') return film.add({ kind, id, by: name, text: s.presence[name].thought, ask: { think: name }, speaker: speakerOf(name), rev: s.presence[name].thoughtAt })
+		// Änderungen und Kommentare: hinschauen, aber nicht noch einmal vorlesen.
+		if (film.now?.id !== id) film.add({ kind: 'card', id, by: name, rev: c.rev })
 	}
 
 	// ------------------------------------------------------------ Ansicht
 
-	const insets = () => full ? { t: 24, b: 96, l: 16, r: 16 } : { t: 76, b: 84, l: 16, r: document.body.classList.contains('no-side') ? 16 : 372 }
+	const insets = () => full ? { t: 24, b: film.mode && film.soundOn() ? 152 : 96, l: 16, r: 16 } : { t: 76, b: 84, l: 16, r: document.body.classList.contains('no-side') ? 16 : 372 }
 	// Einmal gemessen statt in jedem Bild: Nachfragen zwingt den Browser mitten im Flug zum Rechnen.
 	let view = { w: viewport.clientWidth, h: viewport.clientHeight }
 	new ResizeObserver(() => { view = { w: viewport.clientWidth, h: viewport.clientHeight }; schedule() }).observe(viewport)
@@ -745,11 +749,11 @@ export function openBoard(boardId, app) {
 		const z = clamp(Math.min((f.w - pad * 2) / r.w, (f.h - pad * 2) / r.h), min, max)
 		return { z, x: f.x + (f.w - r.w * z) / 2 - r.x * z, y: r.h * z > f.h ? f.y + 16 - r.y * z : f.y + (f.h - r.h * z) / 2 - r.y * z }
 	}
-	function fit(animate) {
+	function fit(animate, slow) {
 		if (!rects.size || isList()) return
 		endFocus()
 		const all = bounds()
-		if (animate) return camera.flyTo(viewOf(all, 1.1))
+		if (animate) return camera.flyTo(viewOf(all, 1.1), false, slow)
 		// Beim Öffnen: volle Breite, oben beginnen, kurz heranfahren.
 		const to = viewOf(all, 1, Math.min(0.75, (free().w - 48) / all.w))
 		const f = free(), cx = f.x + f.w / 2, cy = f.y + f.h / 2
@@ -758,8 +762,8 @@ export function openBoard(boardId, app) {
 		camera.flyTo(to)
 	}
 	// toPen: Der Stift steht unten an der Karte. Ist sie zu hoch fürs Fenster, zählt ihr Ende statt ihr Anfang.
-	function show(id, force, toPen) {
-		if (isList()) return nodes.get(id)?.scrollIntoView({ block: 'center', behavior: calm.matches ? 'auto' : 'smooth' })
+	function show(id, force, toPen, slow) {
+		if (isList()) return void nodes.get(id)?.scrollIntoView({ block: 'center', behavior: calm.matches ? 'auto' : 'smooth' })
 		const r = rects.get(id)
 		if (!r) return
 		const f = free(), v = camera.target
@@ -768,7 +772,7 @@ export function openBoard(boardId, app) {
 		const l = r.x * v.z + v.x, t = r.y * v.z + v.y
 		arrive(id)
 		if (!force && v.z > 0.6 && l > f.x && t > f.y && l + r.w * v.z < f.x + f.w && t + r.h * v.z < f.y + f.h) return
-		camera.flyTo({ z, x: f.x + f.w / 2 - (r.x + r.w / 2) * z, y: toPen && r.h * z > f.h - 130 ? f.y + f.h - 110 - (r.y + r.h) * z : r.h * z > f.h - 32 ? f.y + 16 - r.y * z : f.y + f.h / 2 - (r.y + r.h / 2) * z })
+		return camera.flyTo({ z, x: f.x + f.w / 2 - (r.x + r.w / 2) * z, y: toPen && r.h * z > f.h - 130 ? f.y + f.h - 110 - (r.y + r.h) * z : r.h * z > f.h - 32 ? f.y + 16 - r.y * z : f.y + f.h / 2 - (r.y + r.h / 2) * z }, false, slow)
 	}
 	function arrive(id) {
 		const el = nodes.get(id)
@@ -808,7 +812,8 @@ export function openBoard(boardId, app) {
 	}
 	function setFull(on) {
 		if (full === on) return
-		if (!on) stopReplay()
+		film.stop()
+		if (on) film.unlock()
 		full = on
 		document.body.classList.toggle('full', on)
 		select(null)
@@ -830,12 +835,12 @@ export function openBoard(boardId, app) {
 			layout()
 			requestAnimationFrame(() => { for (const el of nodes.values()) el.style.transition = '' })
 			if (on) fit(false)
-		} else setTimeout(() => fit(true), 120)
+		} else setTimeout(() => film.active || fit(true), 120)
 	}
 	for (const name of ['fullscreenchange', 'webkitfullscreenchange']) document.addEventListener(name, () => { if (full && !document.fullscreenElement && !document.webkitFullscreenElement) setFull(false) })
-	addEventListener('resize', () => { if (full && !tour && ready) setTimeout(() => full && !tour && fit(true), 80) })
+	addEventListener('resize', () => { if (full && !tour && ready && !film.active) setTimeout(() => full && !tour && !film.active && fit(true), 80) })
 
-	function focusOn(id, toPen) {
+	function focusOn(id, toPen, slow) {
 		const r = rects.get(id)
 		if (!r) return
 		if (tour !== id) {
@@ -852,7 +857,7 @@ export function openBoard(boardId, app) {
 		const now = camera.target
 		const y = toPen && r.h * z > f.h ? f.y + f.h - 60 - (r.y + r.h) * z : r.h * z > f.h ? f.y + 8 - r.y * z : f.y + (f.h - r.h * z) / 2 - r.y * z
 		const next = { z, x: f.x + (f.w - r.w * z) / 2 - r.x * z, y }
-		if (Math.abs(now.x - next.x) + Math.abs(now.y - next.y) > 1 || Math.abs(now.z - z) > 0.002) camera.flyTo(next)
+		if (Math.abs(now.x - next.x) + Math.abs(now.y - next.y) > 1 || Math.abs(now.z - z) > 0.002) return camera.flyTo(next, false, slow)
 	}
 	function endFocus() {
 		if (!tour) return
@@ -863,7 +868,7 @@ export function openBoard(boardId, app) {
 	}
 	let shown = -1
 	function step(d) {
-		stopReplay()
+		if (film.active) return film.go(d), wake()
 		setFollow(false)
 		const list = order()
 		if (!list.length) return
@@ -877,6 +882,11 @@ export function openBoard(boardId, app) {
 	function tourLabel() {
 		const list = order(), i = list.findIndex(c => c.id === tour)
 		const x = i >= 0 && s.sections.get(list[i].section)
+		if (film.active) {
+			const x = film.now, { at, total } = film.place, left = total - at - 1
+			tourText.replaceChildren(h('b', {}, x && labelOf(x) || s.board.title || ''), h('span', {}, film.paused ? 'Pause' : film.mode === 'live' ? (left > 0 ? `live, noch ${left} dahinter` : 'live') : `${at + 1} von ${total}`))
+			return stageBar.style.setProperty('--p', film.mode === 'film' && total ? (at + 1) / total : 0)
+		}
 		tourText.replaceChildren(h('b', {}, i < 0 ? s.board.title || '' : x ? x.title : 'Frei auf dem Brett'), h('span', {}, i < 0 ? `${list.length} Karten` : `${i + 1} von ${list.length}`))
 		stageBar.style.setProperty('--p', list.length && i >= 0 ? (i + 1) / list.length : 0)
 	}
@@ -887,56 +897,94 @@ export function openBoard(boardId, app) {
 		if (full) sleep = setTimeout(() => { if (full && !stageBar.matches(':hover, :focus-within') && !document.querySelector('dialog[open]')) document.body.classList.add('quiet') }, 2600)
 	}
 	addEventListener('pointermove', () => full && wake())
-	addEventListener('pointerdown', () => full && wake())
+	addEventListener('pointerdown', () => { if (full) { wake(); film.unlock() } })
 
-	// Zeitraffer: Das Brett baut sich noch einmal auf, die Kamera zieht mit jeder Karte weiter auf.
-	let replaying = 0
-	function replay() {
-		const list = [...s.cards.values()].sort((a, b) => a.ts - b.ts)
-		if (isList() && list.length) setFull(true)
-		if (list.length < 2) return toast('Dafür braucht es mindestens zwei Karten')
-		setFollow(false)
-		endFocus()
-		select(null)
+	// ------------------------------------------------------------ Film
+
+	// Das ganze Brett als Video: erst der Überblick, dann Karte für Karte in Leserichtung, am Ende wieder der Überblick.
+	const labelOf = x => x.kind === 'intro' || x.kind === 'end' ? s.board.title : s.cards.get(x.id)?.title || 'Notiz'
+	const speakerOf = name => Object.keys(s.actors).filter(n => !s.actors[n].human).indexOf(name)
+	const sceneOf = c => ({ kind: 'card', id: c.id, by: c.by, ask: { card: c.id }, speaker: speakerOf(c.by), rev: c.rev })
+	let followAfter = false
+	function startFilm() {
+		const list = order()
+		if (!list.length) return toast('Hier gibt es noch nichts zu sehen')
 		if (!full) setFull(true)
-		const id = replaying = Date.now()
-		const pace = clamp(14000 / list.length, 260, 900)
-		document.body.classList.add('replay')
-		playBtn.replaceChildren(icon('square'))
-		for (const el of nodes.values()) el.classList.add('unborn')
-		const seen = []
-		// Erst das Vollbild fertig aufgehen lassen, dann anfangen.
-		setTimeout(function next() {
-			if (replaying !== id) return
-			const c = list[seen.length]
-			if (!c) return setTimeout(() => replaying === id && stopReplay(), 900)
-			seen.push(c)
-			const el = nodes.get(c.id)
-			if (el) {
-				nodes.get(c.section)?.classList.remove('unborn')
-				el.classList.remove('unborn')
-				if (!calm.matches) {
-					el.classList.add('new')
-					setTimeout(() => el.classList.remove('new'), 900)
-					el.media?.play?.()
-				}
-				const all = seen.map(x => rects.get(x.id)).filter(Boolean)
-				const x = Math.min(...all.map(r => r.x)), y = Math.min(...all.map(r => r.y)) - HEAD
-				if (all.length) camera.flyTo(viewOf({ x, y, w: Math.max(...all.map(r => r.x + r.w)) - x, h: Math.max(...all.map(r => r.y + r.h)) - y }, 1.1))
-				tourText.replaceChildren(h('b', {}, c.title || 'Notiz'), h('span', {}, `${c.by}, ${clock(c.ts)}`))
-				stageBar.style.setProperty('--p', seen.length / list.length)
-			}
-			setTimeout(next, pace)
-		}, 800)
+		const from = tour ? list.findIndex(c => c.id === tour) + 1 : 0
+		followAfter = follow
+		setFollow(false)
+		select(null)
+		let section = null
+		const scenes = list.map(c => {
+			const chapter = c.section !== section && s.sections.get(c.section)?.title
+			section = c.section
+			return { ...sceneOf(c), chapter }
+		})
+		film.play([{ kind: 'intro', ask: { intro: 1 }, speaker: 0, rev: s.board.title }, ...scenes, { kind: 'end' }], from)
+		wake()
 	}
-	function stopReplay() {
-		if (!replaying) return
-		replaying = 0
-		document.body.classList.remove('replay')
-		for (const el of nodes.values()) el.classList.remove('unborn')
-		playBtn.replaceChildren(icon('play'))
-		fit(true)
+	function showScene(x, tempo) {
+		const slow = { pace: tempo }
+		clearTimeout(chapterEl.timer)
+		chapterEl.hidden = !x.chapter
+		if (x.chapter) {
+			chapterEl.textContent = x.chapter
+			chapterEl.timer = setTimeout(() => { chapterEl.hidden = true }, 4200)
+		}
+		if (x.kind === 'intro' || x.kind === 'end') return fit(true, slow)
+		if (x.kind === 'card' && x.ask && film.mode === 'film' && !calm.matches) nodes.get(x.id).media?.play?.()
+		return full ? focusOn(x.id, false, slow) : show(x.id, false, false, slow)
+	}
+	// Karten, die höher sind als das Bild, ziehen langsam vorbei, solange die Szene steht.
+	function settleScene(x, ms) {
+		const r = rects.get(x.id)
+		if (!r || !full || x.kind === 'thought') return
+		const f = free(), v = camera.target, over = r.h * v.z - f.h
+		if (over > 24) camera.flyTo({ ...v, y: f.y + f.h - 8 - (r.y + r.h) * v.z }, false, { ms: clamp(ms * 0.85, 2500, 24000) })
+	}
+	// Sekunden, um eine Szene in Ruhe anzusehen: rund 190 Wörter in der Minute, Grafiken brauchen extra Zeit.
+	function reading(x) {
+		if (x.kind === 'intro') return 3.5
+		if (x.kind === 'end') return 2.5
+		if (x.kind === 'thought') return clamp(1.5 + x.text.split(/\s+/).length / 3, 2.5, 8)
+		const c = s.cards.get(x.id), el = nodes.get(x.id)
+		if (!c || !el) return 0
+		const count = e => e?.textContent.trim().split(/\s+/).length || 0
+		const n = count(el) - count(el.querySelector('.gist'))
+		return clamp(2 + n / 3.2 + (c.kind === 'mock' ? 6 : VISUAL.includes(c.kind) ? 3.5 : 0), x.ask ? 4.5 : 3, 20)
+	}
+	function filmChanged() {
+		const on = film.active && !film.paused
+		playBtn.replaceChildren(icon(on ? 'pause' : 'play'))
+		playBtn.title = on ? 'Anhalten (Leertaste)' : film.active ? 'Weiter (Leertaste)' : 'Film abspielen (Z)'
+		playBtn.setAttribute('aria-label', playBtn.title)
+		soundBtn.replaceChildren(icon(film.soundOn() ? 'volume-2' : 'volume-x'))
+		document.body.classList.toggle('film', film.active)
 		tourLabel()
+	}
+	function filmStopped(was, ended) {
+		chapterEl.hidden = true
+		filmChanged()
+		if (was !== 'film') return
+		if (ended) fit(true)
+		if (ended && followAfter) setFollow(true)
+	}
+	function filmDialog() {
+		film.unlock()
+		const radio = (name, value, label, on, change) => h('label', {}, h('input', { type: 'radio', name, value, checked: on, onchange: change }), h('span', {}, label))
+		const d = dialog('Stimme und Tempo',
+			h('h3', {}, 'Tempo'),
+			h('div.picks', {}, TEMPOS.map(([id, label]) => radio('tempo', id, label, (localStorage.getItem('film.tempo') || 'normal') === id, () => film.set('tempo', id)))),
+			film.voices.length > 0 && [
+				h('h3', {}, 'Stimme'),
+				h('div.picks', {}, radio('voice', '', 'Ohne Ton', !film.soundOn(), () => film.set('sound', '0')),
+					film.voices.map(v => radio('voice', v.id, v.name, film.soundOn() && film.voice() === v.id, () => attempt(async () => {
+						film.set('voice', v.id)
+						film.set('sound', '1')
+						await film.sample(v.id)
+					})))),
+				h('p.small', {}, 'Antippen zum Anhören. Arbeiten mehrere Agents mit, bekommt jeder weitere eine eigene Stimme.')])
+		d.classList.add('film-set')
 	}
 
 	// ------------------------------------------------------------ Ziehen
@@ -1408,20 +1456,24 @@ export function openBoard(boardId, app) {
 	}
 
 	addEventListener('keydown', e => {
-		if (document.querySelector('dialog[open]')) return
+		// Manche Browser schließen das Fenster, bevor die Taste hier ankommt. Esc soll dann nicht auch noch den Film beenden.
+		if (document.querySelector('dialog[open]') || (e.key === 'Escape' && performance.now() - (dialog.closed || -1e3) < 150)) return
 		if (e.key === 'Escape') {
 			if (connecting) return stopConnect()
-			if (replaying) return stopReplay()
+			if (film.mode === 'film') return film.stop()
 			if (full) return setFull(false)
 			select(null)
 		}
 		if (e.target.closest('input, textarea') || e.metaKey || e.ctrlKey || e.altKey) return
-		if (full && [' ', 'ArrowRight', 'ArrowDown', 'PageDown'].includes(e.key) && !e.target.closest('button')) { e.preventDefault(); step(1) }
+		if (full && e.key === ' ' && film.active && !e.target.closest('button')) { e.preventDefault(); film.toggle(); wake() }
+		else if (full && [' ', 'ArrowRight', 'ArrowDown', 'PageDown'].includes(e.key) && !e.target.closest('button')) { e.preventDefault(); step(1) }
 		else if (full && ['ArrowLeft', 'ArrowUp', 'PageUp'].includes(e.key)) { e.preventDefault(); step(-1) }
 		else if (e.key === 'v') setFull(!full)
 		else if (e.key === 'f') fit(true)
 		else if (e.key === 's') standDialog()
-		else if (e.key === 'z') replaying ? stopReplay() : replay()
+		else if (e.key === 'z') film.active ? film.toggle() : startFilm()
+		else if (e.key === 't') filmDialog()
+		else if (e.key === 'm' && film.voices.length) film.set('sound', film.soundOn() ? '0' : '1')
 		else if (e.key === 'n' && !full) { e.preventDefault(); startDraft() }
 		else if (e.key === 'Enter' && !full && e.target.classList?.contains('card')) connecting ? finishConnect(e.target.dataset.id) : select(e.target.dataset.id)
 	})
