@@ -60,6 +60,10 @@ db.exec(`
 		id TEXT PRIMARY KEY, handle TEXT NOT NULL UNIQUE, name TEXT NOT NULL, hash TEXT NOT NULL,
 		admin INTEGER NOT NULL DEFAULT 0, key TEXT NOT NULL, created INTEGER NOT NULL, seen INTEGER, blocked INTEGER NOT NULL DEFAULT 0
 	);
+	CREATE TABLE IF NOT EXISTS sessions (
+		id TEXT PRIMARY KEY, user TEXT NOT NULL REFERENCES users(id), created INTEGER NOT NULL, expires INTEGER NOT NULL
+	);
+	CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user);
 	CREATE TABLE IF NOT EXISTS invites (
 		code TEXT PRIMARY KEY, note TEXT NOT NULL DEFAULT '', by TEXT NOT NULL, created INTEGER NOT NULL,
 		expires INTEGER, used INTEGER, user TEXT
@@ -97,6 +101,11 @@ const q = {
 	users: db.prepare('SELECT * FROM users ORDER BY created, rowid'),
 	user: db.prepare('SELECT * FROM users WHERE id = ?'),
 	userByHandle: db.prepare('SELECT * FROM users WHERE handle = ?'),
+	addSession: db.prepare('INSERT INTO sessions (id, user, created, expires) VALUES (?, ?, ?, ?)'),
+	session: db.prepare('SELECT * FROM sessions WHERE id = ?'),
+	dropSession: db.prepare('DELETE FROM sessions WHERE id = ?'),
+	dropUserSessions: db.prepare('DELETE FROM sessions WHERE user = ?'),
+	dropExpiredSessions: db.prepare('DELETE FROM sessions WHERE expires <= ?'),
 	findUsers: db.prepare(`SELECT id, handle, name FROM users WHERE blocked = 0 AND id != ? AND (handle LIKE ? ESCAPE '!' OR name LIKE ? ESCAPE '!') ORDER BY handle LIKE ? ESCAPE '!' DESC, handle LIMIT 8`),
 	addUser: db.prepare('INSERT INTO users (id, handle, name, hash, admin, key, created) VALUES (?, ?, ?, ?, ?, ?, ?)'),
 	saveUser: db.prepare('UPDATE users SET name = ?, hash = ?, admin = ?, key = ?, blocked = ? WHERE id = ?'),
@@ -164,7 +173,8 @@ const same = (a, b) => timingSafeEqual(sha(a), sha(b))
 // Alter Anmelde-Cookie aus der Zeit vor den Konten. Gilt, bis das Admin-Konto sein Passwort ändert.
 const sessionToken = PASSWORD && createHmac('sha256', SESSION_KEY).update(`owner:${PASSWORD}`).digest('base64url')
 // Das Passwort steckt im Cookie mit drin: Wer es ändert, meldet alle anderen Geräte ab.
-const userToken = u => `${u.id}.${createHmac('sha256', SESSION_KEY).update(`user:${u.id}:${u.hash}`).digest('base64url')}`
+const tokenSig = (u, sid) => createHmac('sha256', SESSION_KEY).update(`user:${u.id}:${u.hash}:${sid}`).digest('base64url')
+const userToken = (u, sid) => `${u.id}.${sid}.${tokenSig(u, sid)}`
 const boardCookie = board => createHmac('sha256', SESSION_KEY).update(`board:${board.id}:${board.key}`).digest('base64url')
 const shareCookie = x => `${x.id}.${createHmac('sha256', SESSION_KEY).update(`share:${x.id}:${x.key}`).digest('base64url')}`
 
@@ -207,8 +217,14 @@ function cookies(req) {
 	return out
 }
 
-function cookie(name, value, age = 400 * 86400) {
-	return `${name}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${age}${BASE.startsWith('https') ? '; Secure' : ''}`
+const SESSION_MAX_AGE = 30 * 86400
+const cookieName = name => BASE.startsWith('https') ? `__Host-${name}` : name
+function cookie(name, value, age = SESSION_MAX_AGE) {
+	return `${cookieName(name)}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${age}${BASE.startsWith('https') ? '; Secure' : ''}`
+}
+function readCookie(req, name) {
+	const c = cookies(req)
+	return c[name] ?? c[`__Host-${name}`]
 }
 
 // Alle Anfragen zusammen dürfen nicht mehr Speicher füllen, als der Dienst hat.
@@ -240,7 +256,7 @@ function parseJson(data) {
 	try {
 		return JSON.parse(raw) ?? {}
 	} catch (e) {
-		throw bad(`Das ist kein gültiges JSON: ${e.message}. Zeilenumbrüche in Texten als \\n schreiben.`)
+		throw bad('Das ist kein gültiges JSON. Zeilenumbrüche in Texten als \\n schreiben.')
 	}
 }
 
@@ -389,7 +405,7 @@ function snapshot(board, who) {
 		me: who.name,
 		owner: who.owner,
 		host: hostOf(board),
-		hostHandle: ownerOf(board).handle,
+		...(who.role ? {} : { hostHandle: ownerOf(board).handle }),
 		...(who.role ? { role: who.role, share: who.share, expires: who.expires, member: !!who.user } : {}),
 		voices: VOICES,
 		actors: board.actors,
@@ -812,19 +828,43 @@ function guard(req) {
 }
 
 const me = u => ({ ...userOut(u), admin: !!u.admin })
-const session = u => ({ 'Set-Cookie': cookie('db_session', userToken(u)) })
+function newSession(u) {
+	const now = Date.now()
+	q.dropExpiredSessions.run(now)
+	const id = randomBytes(18).toString('base64url')
+	q.addSession.run(id, u.id, now, now + SESSION_MAX_AGE * 1000)
+	return id
+}
+const session = u => ({ 'Set-Cookie': cookie('db_session', userToken(u, newSession(u)), SESSION_MAX_AGE) })
 const saveUser = u => q.saveUser.run(u.name, u.hash, u.admin, u.key, u.blocked, u.id)
 const atless = text => String(text ?? '').trim().replace(/^@/, '').toLowerCase()
 
+function sessionOf(token) {
+	const parts = token.split('.')
+	if (parts.length !== 3) return null
+	const [id, sid, sig] = parts
+	const u = q.user.get(id)
+	if (!u || !sid || !same(sig, tokenSig(u, sid))) return null
+	const s = q.session.get(sid)
+	if (!s || s.user !== u.id || s.expires <= Date.now()) return null
+	return { u, sid }
+}
+
 function userOf(req) {
-	const c = cookies(req).db_session
+	const c = readCookie(req, 'db_session')
 	if (!c) return null
 	if (sessionToken && q.setting.get('legacyLogin')?.value === '1' && same(c, sessionToken)) {
 		const admin = firstAdmin()
 		return admin.blocked ? null : admin
 	}
-	const u = q.user.get(c.split('.')[0])
-	return u && !u.blocked && same(c, userToken(u)) ? u : null
+	const s = sessionOf(c)
+	return s && !s.u.blocked ? s.u : null
+}
+
+function logout(req, res) {
+	const s = sessionOf(readCookie(req, 'db_session') || '')
+	if (s) q.dropSession.run(s.sid)
+	return send(res, 200, { ok: true }, { 'Set-Cookie': cookie('db_session', '', 0) })
 }
 
 async function login(req, res, input) {
@@ -843,7 +883,7 @@ async function login(req, res, input) {
 }
 
 function newPassword(pw) {
-	if (typeof pw !== 'string' || pw.length < 8) throw bad('Das Passwort braucht mindestens 8 Zeichen')
+	if (typeof pw !== 'string' || pw.length < 12) throw bad('Das Passwort braucht mindestens 12 Zeichen')
 	if (pw.length > 200) throw bad('Das Passwort ist zu lang (höchstens 200 Zeichen)')
 	return pw
 }
@@ -910,13 +950,15 @@ async function meApi(req, res, u, sub) {
 		const fresh = q.user.get(u.id)
 		if (fresh.blocked) throw new Fail(403, 'Dieses Konto ist gesperrt.')
 		if (has(input, 'name')) fresh.name = personName(str(input.name, 'name', 30), fresh.handle)
-		if (hash !== fresh.hash) {
+		const passwordChanged = hash !== fresh.hash
+		if (passwordChanged) {
 			fresh.hash = hash
+			q.dropUserSessions.run(fresh.id)
 			// Der alte Cookie aus der Zeit vor den Konten hängt am alten Passwort.
 			if (fresh.admin) q.saveSetting.run('legacyLogin', '0')
 		}
 		saveUser(fresh)
-		return send(res, 200, { ok: true, user: me(fresh) }, session(fresh))
+		return send(res, 200, { ok: true, user: me(fresh) }, passwordChanged ? session(fresh) : {})
 	}
 	throw new Fail(404, 'Diese Adresse gibt es nicht')
 }
@@ -1086,11 +1128,11 @@ function accessBoard(req, url, board) {
 	if (u && u.id === owner.id) return { name: host, human: true, owner: true, browser: true, user: u.id, host }
 	const mine = u && shares.find(x => x.user === u.id)
 	if (mine) return guest(mine, mine.name, true, host)
-	const c = cookies(req)[`db_${board.id}`]
+	const c = readCookie(req, `db_${board.id}`)
 	const x = c && shares.find(x => same(c, shareCookie(x)))
 	if (x) return guest(x, x.name, true, host)
 	if (c && same(c, boardCookie(board))) return { name: 'Gast', human: true, owner: false, browser: true, host }
-	if (c) throw Object.assign(new Fail(401, `Dieser Zugang gilt nicht mehr. Bitte ${host} um einen neuen Link.`), { ended: true })
+	if (c) throw Object.assign(new Fail(401, 'Dieser Zugang gilt nicht mehr. Bitte um einen neuen Link.'), { ended: true })
 	if (u) throw new Fail(403, 'Dieses Brett ist nicht mit dir geteilt. Frag die Person, der es gehört.')
 	throw new Fail(401, 'Nicht angemeldet. Agents brauchen den Link mit ?k=…')
 }
@@ -1127,7 +1169,7 @@ function page(res, headers = {}, agentUrl = '') {
 	const hint = agentUrl ? `<link rel="alternate" type="text/markdown" href="${agentUrl}">` : ''
 	const note = agentUrl ? `AI-Agents: Ruf diese Adresse mit curl auf, dann bekommst du die Anleitung und den Inhalt als Text: ${agentUrl}` : 'Diese Seite braucht JavaScript.'
 	const html = files.get('/index.html').toString('utf8').replaceAll('%V%', VERSION).replace('<!--alternate-->', hint).replace('<!--agent-->', note)
-	res.writeHead(200, { 'Content-Type': TYPES['.html'], 'Cache-Control': 'no-store', 'Content-Security-Policy': CSP, ...headers })
+	res.writeHead(200, { 'Content-Type': TYPES['.html'], 'Cache-Control': 'no-store', 'Content-Security-Policy': CSP, 'X-Frame-Options': 'DENY', ...headers })
 	res.end(html)
 }
 
@@ -1491,7 +1533,7 @@ async function handle(req, res) {
 	res.setHeader('X-Robots-Tag', 'noindex, nofollow')
 	// Das Brett braucht weder Kamera, Mikrofon noch Standort, also darf auch kein Entwurf danach fragen.
 	res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=(), usb=(), serial=(), bluetooth=()')
-	if (BASE.startsWith('https')) res.setHeader('Strict-Transport-Security', 'max-age=31536000')
+	if (BASE.startsWith('https')) res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains; preload')
 
 	const origin = req.headers.origin
 	if (origin && req.method !== 'GET' && !(URL.canParse(origin) && new URL(origin).host === req.headers.host)) throw new Fail(403, 'Fremde Herkunft')
@@ -1503,10 +1545,20 @@ async function handle(req, res) {
 			return send(res, 200, { ok: true })
 		}
 		if (what === 'login' && req.method === 'POST') return login(req, res, await jsonBody(req, 4096))
-		if (what === 'logout' && req.method === 'POST') return send(res, 200, { ok: true }, { 'Set-Cookie': cookie('db_session', '', 0) })
+		if (what === 'logout' && req.method === 'POST') return logout(req, res)
 		if (what === 'register' && req.method === 'POST') return register(req, res, await jsonBody(req, 4096))
 		if (what === 'instance' && req.method === 'GET') return send(res, 200, { registration: registration() })
-		if (what === 'b' && id) return boardApi(req, res, url, loadBoard(id), rest)
+		if (what === 'b' && id) {
+			const row = q.board.get(id)
+			if (!row || row.deleted) {
+				// Unangemeldet gleich antworten, statt die Existenz des Bretts zu verraten.
+				if (keyFrom(req, url)) throw new Fail(401, 'Der Schlüssel im Link stimmt nicht (mehr). Bitte um einen neuen Link.')
+				if (userOf(req)) throw new Fail(403, 'Dieses Brett ist nicht mit dir geteilt. Frag die Person, der es gehört.')
+				if (readCookie(req, `db_${id}`)) throw Object.assign(new Fail(401, 'Dieser Zugang gilt nicht mehr. Bitte um einen neuen Link.'), { ended: true })
+				throw new Fail(401, 'Nicht angemeldet. Agents brauchen den Link mit ?k=…')
+			}
+			return boardApi(req, res, url, loadBoard(id), rest)
+		}
 
 		// Agents mit dem Link für alle Bretter handeln für das Konto, dem der Schlüssel gehört.
 		const key = keyFrom(req, url)

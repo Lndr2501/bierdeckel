@@ -51,6 +51,11 @@ test('Start, Anmeldung, Brett', async () => {
 	assert.equal((await fetch(`${B}/api/login`, { method: 'POST', body: '{"password":"falsch"}' })).status, 401)
 	const r = await fetch(`${B}/api/login`, { method: 'POST', body: '{"password":"geheim"}' })
 	cookie = r.headers.get('set-cookie').split(';')[0]
+	assert.match(r.headers.get('set-cookie'), /Max-Age=2592000/, 'nur 30 Tage, nicht 400')
+	const broken = await fetch(`${B}/api/login`, { method: 'POST', body: '{"password":' })
+	assert.equal(broken.status, 400)
+	assert.doesNotMatch(await broken.text(), /position|Unterminated/, 'JSON-Fehler verrät keinen Parsertext')
+	assert.equal((await fetch(`${B}/`)).headers.get('x-frame-options'), 'DENY')
 	const b = await json(owner('/api/boards', 'POST', { title: 'Test', goal: 'Ziel' }))
 	id = b.id
 	key = new URL(b.link).searchParams.get('k')
@@ -530,6 +535,10 @@ test('Konten: Registrierung mit Schlüssel, Teilen an @Namen, Sperren', async ()
 	assert.equal(mia.admin, true)
 	assert.equal((await json(call('/api/instance', 'GET', null, ''))).registration, 'private')
 
+	// Ohne Anmeldung antwortet ein unbekanntes Brett genauso wie ein bestehendes.
+	assert.equal((await fetch(`${B}/api/b/${id}`)).status, 401)
+	assert.equal((await fetch(`${B}/api/b/000000000000`)).status, 401)
+
 	// Privat: nur mit Schlüssel vom Admin, und jeder Schlüssel gilt einmal.
 	const max = { handle: '@MaxMuster', name: 'Max (Muster)', password: 'langes-passwort' }
 	assert.equal((await call('/api/register', 'POST', max, '')).status, 403)
@@ -538,6 +547,7 @@ test('Konten: Registrierung mit Schlüssel, Teilen an @Namen, Sperren', async ()
 	assert.match(inv.link, /\?einladung=/)
 	assert.equal((await call('/api/register', 'POST', { ...max, invite: inv.link, password: 'kurz' }, '')).status, 400)
 	assert.equal((await call('/api/register', 'POST', { ...max, invite: inv.code, handle: 'admin' }, '')).status, 409)
+	assert.equal((await call('/api/register', 'POST', { ...max, invite: inv.code, password: '12345678' }, '')).status, 400, 'mindestens 12 Zeichen')
 	const r = await call('/api/register', 'POST', { ...max, invite: inv.link }, '')
 	assert.equal(r.status, 201)
 	const maxCookie = r.headers.get('set-cookie').split(';')[0]
@@ -573,6 +583,7 @@ test('Konten: Registrierung mit Schlüssel, Teilen an @Namen, Sperren', async ()
 	assert.deepEqual([list.shared[0].role, list.shared[0].host.handle], ['work', 'mia'])
 	const snap = await json(call(`/api/b/${id}`, 'GET', null, maxCookie))
 	assert.deepEqual([snap.me, snap.role, snap.host, snap.member], ['Max Muster', 'work', 'Mia', true])
+	assert.ok(!('hostHandle' in snap), 'Gäste sehen den @Namen des Besitzers nicht')
 	const card = await json(call(`/api/b/${id}/cards`, 'POST', { kind: 'note', text: 'Von Max' }, maxCookie))
 	assert.equal(card.status, 201)
 	assert.equal((await json(call(`/api/b/${id}/cards/${card.id}`, 'GET', null, maxCookie))).by, 'Max Muster')
@@ -619,6 +630,15 @@ test('Konten: Registrierung mit Schlüssel, Teilen an @Namen, Sperren', async ()
 	assert.equal((await call('/api/me', 'GET', null, maxCookie)).status, 401)
 	const fresh = changed.headers.get('set-cookie').split(';')[0]
 	assert.equal((await json(call('/api/me', 'GET', null, fresh))).name, 'Maxi')
+	assert.equal((await call('/api/me', 'PATCH', { current: 'neues-passwort', password: '12345678' }, fresh)).status, 400, 'zu kurzes Passwort')
+
+	// Abmelden entwertet nur die eigene Sitzung, nicht alle Geräte.
+	const extra = await login('@maxmuster', 'neues-passwort')
+	assert.ok(extra)
+	assert.notEqual(extra, fresh)
+	assert.equal((await call('/api/logout', 'POST', {}, extra)).status, 200)
+	assert.equal((await call('/api/me', 'GET', null, extra)).status, 401)
+	assert.equal((await call('/api/me', 'GET', null, fresh)).status, 200)
 
 	// Zugang entziehen
 	await call(`/api/b/${id}/shares/${share.id}`, 'DELETE')
@@ -627,11 +647,12 @@ test('Konten: Registrierung mit Schlüssel, Teilen an @Namen, Sperren', async ()
 	// Öffentlich: ohne Schlüssel, aber @Namen bleiben eindeutig.
 	assert.equal((await call('/api/admin', 'PATCH', { registration: 'public' }, maxCookie)).status, 401)
 	assert.equal((await call('/api/admin', 'PATCH', { registration: 'public' })).status, 200)
-	assert.equal((await call('/api/register', 'POST', { handle: 'sweetiefox', password: '12345678' }, '')).status, 201)
-	assert.equal((await call('/api/register', 'POST', { handle: 'SweetieFox', password: '12345678' }, '')).status, 409)
-	assert.equal((await call('/api/register', 'POST', { handle: 'a b', password: '12345678' }, '')).status, 400)
+	assert.equal((await call('/api/register', 'POST', { handle: 'sweetiefox', password: '12345678' }, '')).status, 400, 'mindestens 12 Zeichen')
+	assert.equal((await call('/api/register', 'POST', { handle: 'sweetiefox', password: 'sweetiefox-passwort' }, '')).status, 201)
+	assert.equal((await call('/api/register', 'POST', { handle: 'SweetieFox', password: 'sweetiefox-passwort' }, '')).status, 409)
+	assert.equal((await call('/api/register', 'POST', { handle: 'a b', password: 'sweetiefox-passwort' }, '')).status, 400)
 	await call('/api/admin', 'PATCH', { registration: 'private' })
-	assert.equal((await call('/api/register', 'POST', { handle: 'noch_einer', password: '12345678' }, '')).status, 403)
+	assert.equal((await call('/api/register', 'POST', { handle: 'noch_einer', password: 'sweetiefox-passwort' }, '')).status, 403)
 })
 
 test('Laut denken: reiner Text, Anführungszeichen, zu lang wird gekürzt statt abgelehnt', async () => {

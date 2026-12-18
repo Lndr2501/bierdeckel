@@ -76,12 +76,12 @@ async function register(code) {
 	const key = h('input.mono', { id: 'reg-key', value: code, required: true, autocomplete: 'off', spellcheck: false })
 	const handle = handleInput('reg-handle', { placeholder: '@maxmuster', autocomplete: 'off' })
 	const name = h('input', { id: 'reg-name', maxlength: 30, autocomplete: 'name', placeholder: 'Max Muster' })
-	const pw = h('input', { id: 'reg-pw', type: 'password', minlength: 8, maxlength: 200, required: true, autocomplete: 'new-password' })
+	const pw = h('input', { id: 'reg-pw', type: 'password', minlength: 12, maxlength: 200, required: true, autocomplete: 'new-password' })
 	entry('Konto anlegen', [
 		open ? null : [h('label', { for: 'reg-key' }, 'Registrierungsschlüssel'), key, h('p.hint', {}, 'Bekommst du von der Person, die diesen Bierdeckel betreibt.')],
 		h('label', { for: 'reg-handle' }, '@Name'), handle, h('p.hint', {}, 'Damit finden dich andere. 2 bis 24 Zeichen aus a bis z, 0 bis 9 und _. Bleibt fest.'),
 		h('label', { for: 'reg-name' }, 'Name'), name, h('p.hint', {}, 'So stehst du auf den Brettern. Darf leer bleiben.'),
-		h('label', { for: 'reg-pw' }, 'Passwort'), pw, h('p.hint', {}, 'Mindestens 8 Zeichen.'),
+		h('label', { for: 'reg-pw' }, 'Passwort'), pw, h('p.hint', {}, 'Mindestens 12 Zeichen.'),
 	], 'Konto anlegen', async () => {
 		const out = await api('/api/register', 'POST', { invite: open ? '' : key.value.trim(), handle: atless(handle.value), name: name.value, password: pw.value })
 		app.replaceChildren()
@@ -211,7 +211,7 @@ function account(data, who) {
 	const name = h('input', { id: 'acc-name', value: u.name, maxlength: 30, required: true, autocomplete: 'name' })
 	const field = h('input.mono', { readonly: true, value: data.link, 'aria-label': 'Link für alle Bretter', onfocus: e => e.target.select() })
 	const current = h('input', { id: 'acc-current', type: 'password', required: true, autocomplete: 'current-password' })
-	const next = h('input', { id: 'acc-next', type: 'password', required: true, minlength: 8, maxlength: 200, autocomplete: 'new-password' })
+	const next = h('input', { id: 'acc-next', type: 'password', required: true, minlength: 12, maxlength: 200, autocomplete: 'new-password' })
 	const d = dialog(`@${u.handle}`,
 		h('form', {
 			onsubmit: e => {
@@ -245,7 +245,7 @@ function account(data, who) {
 					toast('Passwort geändert. Andere Geräte sind jetzt abgemeldet.')
 				})
 			},
-		}, h('label', { for: 'acc-current' }, 'Bisheriges Passwort'), current, h('label', { for: 'acc-next' }, 'Neues Passwort'), h('p.hint', {}, 'Mindestens 8 Zeichen.'), next,
+		}, h('label', { for: 'acc-current' }, 'Bisheriges Passwort'), current, h('label', { for: 'acc-next' }, 'Neues Passwort'), h('p.hint', {}, 'Mindestens 12 Zeichen.'), next,
 		h('footer', {}, h('button.btn', {}, icon('key-round'), 'Passwort ändern'))),
 		h('footer.end', {}, h('button.btn', { type: 'button', onclick: () => attempt(async () => { await api('/api/logout', 'POST'); location.reload() }) }, icon('log-out'), 'Abmelden')))
 	d.classList.add('share', 'account')
