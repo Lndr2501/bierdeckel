@@ -3,12 +3,14 @@
 import http from 'node:http'
 import fs from 'node:fs'
 import path from 'node:path'
-import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
+import { createHash, createHmac, randomBytes, scrypt, scryptSync, timingSafeEqual } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { gzipSync } from 'node:zlib'
 import { fetchImage, measure, sniff, IMAGE_TYPES } from './images.mjs'
+import { ROLES, refuse } from './shares.mjs'
 import { VOICES, narrate, intro, speak } from './voice.mjs'
 import { agentGuide, workspaceGuide, boardAsText } from './guide.mjs'
+import { TYPES as TABLE_TYPES, MAX as TABLE, letter, address, parseAddress, readInput, guessColumn } from './public/sheet.js'
 
 const PORT = Number(process.env.PORT || 8000)
 const DATA = process.env.DATA_DIR || './data'
@@ -17,22 +19,22 @@ const OWNER = process.env.OWNER_NAME || 'Chef'
 const BASE = (process.env.BASE_URL || `http://127.0.0.1:${PORT}`).replace(/\/$/, '')
 const PUBLIC = path.join(import.meta.dirname, 'public')
 const COLORS = 6
+const THINK = 300
 const LANES = 3
-const KINDS = ['note', 'text', 'question', 'options', 'diagram', 'chart', 'steps', 'mock', 'image', 'svg', 'mindmap', 'matrix', 'stats']
-const ALIAS = { html: 'mock', drawing: 'svg', img: 'image', kpi: 'stats', list: 'steps' }
-const WIDE = new Set(['options', 'diagram', 'chart', 'mock', 'image', 'svg', 'mindmap', 'matrix', 'stats'])
+const KINDS = ['note', 'text', 'question', 'options', 'diagram', 'chart', 'steps', 'mock', 'image', 'svg', 'mindmap', 'matrix', 'stats', 'table']
+const ALIAS = { html: 'mock', drawing: 'svg', img: 'image', kpi: 'stats', list: 'steps', sheet: 'table', spreadsheet: 'table' }
+const WIDE = new Set(['options', 'diagram', 'chart', 'mock', 'image', 'svg', 'mindmap', 'matrix', 'stats', 'table'])
 
-if (!PASSWORD) {
-	console.error('APP_PASSWORD fehlt')
-	process.exit(1)
-}
 
+// In der Datenbank stehen Schlüssel: Nur dieser Benutzer darf sie lesen.
+process.umask(0o077)
 fs.mkdirSync(path.join(DATA, 'files'), { recursive: true })
 const keyFile = path.join(DATA, 'session.key')
 if (!fs.existsSync(keyFile)) fs.writeFileSync(keyFile, randomBytes(32).toString('hex'), { mode: 0o600 })
 const SESSION_KEY = fs.readFileSync(keyFile, 'utf8').trim()
 
 const db = new DatabaseSync(path.join(DATA, 'bierdeckel.db'))
+for (const f of fs.readdirSync(DATA)) if (/\.db|\.key$/.test(f)) try { fs.chmodSync(path.join(DATA, f), 0o600) } catch { /* gehört jemand anderem */ }
 db.exec(`
 	PRAGMA journal_mode = WAL;
 	PRAGMA foreign_keys = ON;
@@ -50,15 +52,34 @@ db.exec(`
 		seq INTEGER PRIMARY KEY AUTOINCREMENT, board TEXT NOT NULL REFERENCES boards(id),
 		ts INTEGER NOT NULL, data TEXT NOT NULL
 	);
+	CREATE TABLE IF NOT EXISTS shares (
+		id TEXT PRIMARY KEY, board TEXT NOT NULL REFERENCES boards(id), key TEXT NOT NULL, name TEXT NOT NULL,
+		role TEXT NOT NULL, created INTEGER NOT NULL, expires INTEGER, seen INTEGER
+	);
+	CREATE TABLE IF NOT EXISTS users (
+		id TEXT PRIMARY KEY, handle TEXT NOT NULL UNIQUE, name TEXT NOT NULL, hash TEXT NOT NULL,
+		admin INTEGER NOT NULL DEFAULT 0, key TEXT NOT NULL, created INTEGER NOT NULL, seen INTEGER, blocked INTEGER NOT NULL DEFAULT 0
+	);
+	CREATE TABLE IF NOT EXISTS invites (
+		code TEXT PRIMARY KEY, note TEXT NOT NULL DEFAULT '', by TEXT NOT NULL, created INTEGER NOT NULL,
+		expires INTEGER, used INTEGER, user TEXT
+	);
 	CREATE INDEX IF NOT EXISTS events_board ON events (board, seq);
 `)
+// Ältere Datenbanken kennen noch keine Besitzer und keine Zugänge für Konten.
+const columns = t => db.prepare(`PRAGMA table_info(${t})`).all().map(c => c.name)
+if (!columns('boards').includes('owner')) db.exec('ALTER TABLE boards ADD COLUMN owner TEXT')
+if (!columns('shares').includes('user')) db.exec('ALTER TABLE shares ADD COLUMN user TEXT')
+db.exec('CREATE INDEX IF NOT EXISTS shares_user ON shares (user); CREATE INDEX IF NOT EXISTS boards_owner ON boards (owner)')
 
 const q = {
 	setting: db.prepare('SELECT value FROM settings WHERE name = ?'),
 	saveSetting: db.prepare('INSERT INTO settings VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value'),
-	boards: db.prepare('SELECT * FROM boards WHERE deleted = 0 ORDER BY updated DESC'),
+	boards: db.prepare('SELECT * FROM boards WHERE deleted = 0 AND owner = ? ORDER BY updated DESC'),
+	sharedBoards: db.prepare('SELECT b.*, s.role AS role, s.expires AS until FROM boards b JOIN shares s ON s.board = b.id WHERE b.deleted = 0 AND s.user = ? ORDER BY b.updated DESC'),
+	countBoards: db.prepare('SELECT COUNT(*) AS n FROM boards WHERE deleted = 0 AND owner = ?'),
 	board: db.prepare('SELECT * FROM boards WHERE id = ?'),
-	addBoard: db.prepare('INSERT INTO boards (id, title, goal, key, created, updated) VALUES (?, ?, ?, ?, ?, ?)'),
+	addBoard: db.prepare('INSERT INTO boards (id, title, goal, key, created, updated, owner) VALUES (?, ?, ?, ?, ?, ?, ?)'),
 	saveBoard: db.prepare('UPDATE boards SET title = ?, goal = ?, key = ?, actors = ?, counter = ?, updated = ?, deleted = ? WHERE id = ?'),
 	items: db.prepare('SELECT * FROM items WHERE board = ? AND deleted = 0 ORDER BY rowid'),
 	item: db.prepare('SELECT * FROM items WHERE board = ? AND id = ?'),
@@ -67,12 +88,67 @@ const q = {
 	addEvent: db.prepare('INSERT INTO events (board, ts, data) VALUES (?, ?, ?)'),
 	eventsSince: db.prepare('SELECT * FROM events WHERE board = ? AND seq > ? ORDER BY seq LIMIT 300'),
 	lastEvents: db.prepare('SELECT * FROM (SELECT * FROM events WHERE board = ? ORDER BY seq DESC LIMIT ?) ORDER BY seq'),
+	shares: db.prepare('SELECT * FROM shares WHERE board = ? ORDER BY created, rowid'),
+	addShare: db.prepare('INSERT INTO shares (id, board, key, name, role, created, expires, user) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'),
+	saveShare: db.prepare('UPDATE shares SET role = ?, expires = ? WHERE id = ?'),
+	seeShare: db.prepare('UPDATE shares SET seen = ? WHERE id = ?'),
+	dropShare: db.prepare('DELETE FROM shares WHERE id = ?'),
 	maxSeq: db.prepare('SELECT COALESCE(MAX(seq), 0) AS seq FROM events WHERE board = ?'),
+	users: db.prepare('SELECT * FROM users ORDER BY created, rowid'),
+	user: db.prepare('SELECT * FROM users WHERE id = ?'),
+	userByHandle: db.prepare('SELECT * FROM users WHERE handle = ?'),
+	findUsers: db.prepare(`SELECT id, handle, name FROM users WHERE blocked = 0 AND id != ? AND (handle LIKE ? ESCAPE '!' OR name LIKE ? ESCAPE '!') ORDER BY handle LIKE ? ESCAPE '!' DESC, handle LIMIT 8`),
+	addUser: db.prepare('INSERT INTO users (id, handle, name, hash, admin, key, created) VALUES (?, ?, ?, ?, ?, ?, ?)'),
+	saveUser: db.prepare('UPDATE users SET name = ?, hash = ?, admin = ?, key = ?, blocked = ? WHERE id = ?'),
+	invites: db.prepare('SELECT * FROM invites ORDER BY created DESC'),
+	invite: db.prepare('SELECT * FROM invites WHERE code = ?'),
+	addInvite: db.prepare('INSERT INTO invites (code, note, by, created, expires) VALUES (?, ?, ?, ?, ?)'),
+	useInvite: db.prepare('UPDATE invites SET used = ?, user = ? WHERE code = ? AND used IS NULL'),
+	dropInvite: db.prepare('DELETE FROM invites WHERE code = ? AND used IS NULL'),
 }
 
 const newKey = () => randomBytes(18).toString('base64url')
-if (!q.setting.get('workspaceKey')) q.saveSetting.run('workspaceKey', newKey())
-const workspaceKey = () => q.setting.get('workspaceKey').value
+
+// ---------------------------------------------------------------- Konten
+
+// Jedes Konto hat einen festen @handle. Der erste Nutzer ist der bisherige Besitzer und verwaltet die Instanz.
+const HANDLE = /^[a-z0-9_]{2,24}$/
+const RESERVED = new Set(['admin', 'agent', 'agents', 'gast', 'api', 'alle', 'system', 'root', 'bierdeckel', 'support', 'hilfe', 'help', 'null', 'undefined', 'everyone', 'jeder'])
+const SCRYPT = { N: 16384, r: 8, p: 1 }
+const hashSync = pw => {
+	const salt = randomBytes(16).toString('base64url')
+	return `scrypt$${salt}$${scryptSync(String(pw), salt, 32, SCRYPT).toString('base64url')}`
+}
+const hashPassword = pw => new Promise((resolve, reject) => {
+	const salt = randomBytes(16).toString('base64url')
+	scrypt(String(pw), salt, 32, SCRYPT, (e, out) => e ? reject(e) : resolve(`scrypt$${salt}$${out.toString('base64url')}`))
+})
+// Ohne Konto wird trotzdem gerechnet, damit die Antwortzeit nicht verrät, ob es den Namen gibt.
+const DUMMY = hashSync(randomBytes(8).toString('hex'))
+const checkPassword = (pw, stored = DUMMY) => new Promise(resolve => {
+	const [, salt, want] = stored.split('$')
+	scrypt(String(pw), salt, 32, SCRYPT, (e, out) => resolve(!e && timingSafeEqual(out, Buffer.from(want, 'base64url'))))
+})
+const handleFrom = text => String(text || '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9_]/g, '').slice(0, 24)
+
+if (!q.users.all().length) {
+	if (!PASSWORD) {
+		console.error('APP_PASSWORD fehlt: Damit wird beim ersten Start das Admin-Konto angelegt.')
+		process.exit(1)
+	}
+	let handle = handleFrom(process.env.OWNER_HANDLE || OWNER)
+	if (!HANDLE.test(handle)) handle = 'admin'
+	// Der Agent-Link für alle Bretter bleibt derselbe wie vor den Konten.
+	q.addUser.run(randomBytes(6).toString('hex'), handle, OWNER, hashSync(PASSWORD), 1, q.setting.get('workspaceKey')?.value || newKey(), Date.now())
+	q.saveSetting.run('legacyLogin', '1')
+	console.log(`Admin-Konto @${handle} angelegt`)
+}
+const firstAdmin = () => q.users.all().find(u => u.admin)
+db.prepare('UPDATE boards SET owner = ? WHERE owner IS NULL').run(firstAdmin().id)
+if (!q.setting.get('registration')) q.saveSetting.run('registration', process.env.REGISTRATION === 'public' ? 'public' : 'private')
+const registration = () => q.setting.get('registration').value
+// Früher gespeicherte Anmeldezeiten löschen. Die Spalte bleibt leer.
+db.exec('UPDATE users SET seen = NULL WHERE seen IS NOT NULL')
 
 // ---------------------------------------------------------------- Hilfen
 
@@ -85,8 +161,12 @@ class Fail extends Error {
 const bad = message => new Fail(400, message)
 const sha = s => createHash('sha256').update(String(s)).digest()
 const same = (a, b) => timingSafeEqual(sha(a), sha(b))
-const sessionToken = createHmac('sha256', SESSION_KEY).update(`owner:${PASSWORD}`).digest('base64url')
+// Alter Anmelde-Cookie aus der Zeit vor den Konten. Gilt, bis das Admin-Konto sein Passwort ändert.
+const sessionToken = PASSWORD && createHmac('sha256', SESSION_KEY).update(`owner:${PASSWORD}`).digest('base64url')
+// Das Passwort steckt im Cookie mit drin: Wer es ändert, meldet alle anderen Geräte ab.
+const userToken = u => `${u.id}.${createHmac('sha256', SESSION_KEY).update(`user:${u.id}:${u.hash}`).digest('base64url')}`
 const boardCookie = board => createHmac('sha256', SESSION_KEY).update(`board:${board.id}:${board.key}`).digest('base64url')
+const shareCookie = x => `${x.id}.${createHmac('sha256', SESSION_KEY).update(`share:${x.id}:${x.key}`).digest('base64url')}`
 
 function str(value, name, max, required = false) {
 	if (value === undefined || value === null) value = ''
@@ -108,8 +188,15 @@ function list(value, name, max) {
 const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k)
 const num = (value, name) => {
 	if (typeof value !== 'number' || !Number.isFinite(value)) throw bad(`"${name}" muss eine Zahl sein`)
+	if (Math.abs(value) > 1e15) throw bad(`"${name}" ist zu groß`)
 	return Math.round(value * 1000) / 1000
 }
+
+// Eine Karte weit im Nichts macht die Übersicht für alle unbrauchbar.
+const place = (value, name) => Math.min(1e5, Math.max(-1e5, num(value, name)))
+
+// Unsichtbare Zeichen raus, sonst sieht „Mia“ mit Zusatz aus wie Mia.
+const cleanName = name => [...String(name).normalize('NFKC').replace(/[\p{C}<>]/gu, '').replace(/\s+/g, ' ').trim()].slice(0, 30).join('').trim()
 
 function cookies(req) {
 	const out = {}
@@ -124,14 +211,19 @@ function cookie(name, value, age = 400 * 86400) {
 	return `${name}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${age}${BASE.startsWith('https') ? '; Secure' : ''}`
 }
 
+// Alle Anfragen zusammen dürfen nicht mehr Speicher füllen, als der Dienst hat.
+const ROOM = 64 * 1024 * 1024
+let held = 0
 function body(req, limit) {
 	return new Promise((resolve, reject) => {
 		const chunks = []
 		let size = 0
+		req.on('close', () => { held -= size; size = 0 })
 		req.on('data', c => {
 			size += c.length
-			if (size > limit) {
-				reject(new Fail(413, `Zu groß (höchstens ${Math.round(limit / 1024)} KB)`))
+			held += c.length
+			if (size > limit || held > ROOM) {
+				reject(size > limit ? new Fail(413, `Zu groß (höchstens ${Math.round(limit / 1024)} KB)`) : new Fail(503, 'Gerade laden zu viele auf einmal hoch. Versuch es gleich noch einmal.'))
 				req.resume()
 				req.removeAllListeners('data')
 			} else chunks.push(c)
@@ -141,8 +233,9 @@ function body(req, limit) {
 	})
 }
 
-async function jsonBody(req) {
-	const raw = (await body(req, 1024 * 1024)).toString('utf8')
+const jsonBody = async (req, limit = 1024 * 1024) => parseJson(await body(req, limit))
+function parseJson(data) {
+	const raw = data.toString('utf8')
 	if (!raw.trim()) return {}
 	try {
 		return JSON.parse(raw) ?? {}
@@ -169,8 +262,9 @@ const presence = new Map() // Brett-ID → Map<name, {doing, listening, last, th
 
 const bucket = (map, id, make) => map.get(id) || (map.set(id, make()), map.get(id))
 
+const lapsed = who => !!who.expires && who.expires <= Date.now()
 function push(channel, data) {
-	for (const res of streams.get(channel) || []) res.write(`data: ${JSON.stringify(data)}\n\n`)
+	for (const res of streams.get(channel) || []) if (!res.writableEnded && !lapsed(res.who)) res.write(`data: ${JSON.stringify(data)}\n\n`)
 }
 
 // "doing" ist das Letzte, was der Agent nachweislich getan hat. Was daraus folgt
@@ -186,6 +280,8 @@ function present(board, name, change) {
 	push(board.id, { type: 'presence', name, ...now })
 	if (old?.doing !== now.doing || old?.listening !== now.listening) push('*', { type: 'boards' })
 }
+
+const showPresent = present
 
 // Nach einem Neustart kommt der letzte Stand jedes Agents aus dem Verlauf, sonst wäre sein Stift weg.
 function liveOf(board) {
@@ -218,19 +314,20 @@ function saveBoard(b) {
 	q.saveBoard.run(b.title, b.goal, b.key, JSON.stringify(b.actors), b.counter, b.updated, b.deleted, b.id)
 }
 
-function createBoard(input) {
+function createBoard(input, owner) {
 	const title = str(input.title, 'title', 120, true)
 	const goal = str(input.goal, 'goal', 4000)
 	const id = randomBytes(5).toString('hex')
 	const now = Date.now()
-	q.addBoard.run(id, title, goal, newKey(), now, now)
+	if (q.countBoards.get(owner.id).n >= 500) throw bad('Mehr als 500 Bretter gehen nicht. Lösch erst alte.')
+	q.addBoard.run(id, title, goal, newKey(), now, now, owner.id)
 	push('*', { type: 'boards' })
 	return loadBoard(id)
 }
 
 // Kopie mit allen Karten, Pfeilen und Bildern, aber ohne Verlauf und mit eigenem Schlüssel.
-function copyBoard(src) {
-	const b = createBoard({ title: `${src.title.slice(0, 110)} (Kopie)`, goal: src.goal })
+function copyBoard(src, owner) {
+	const b = createBoard({ title: `${src.title.slice(0, 110)} (Kopie)`, goal: src.goal }, owner)
 	Object.assign(b, { actors: src.actors, counter: src.counter })
 	for (const row of q.items.all(src.id)) q.addItem.run(b.id, row.id, row.type, row.data)
 	const from = path.join(DATA, 'files', src.id)
@@ -241,11 +338,11 @@ function copyBoard(src) {
 }
 
 // Sucht in allen Brettern. Jedes Wort muss vorkommen, Treffer im Titel stehen vorn.
-function search(text) {
+function search(text, user) {
 	const words = text.toLowerCase().split(/\s+/).filter(Boolean)
 	if (!words.length) return []
 	const hits = []
-	for (const b of q.boards.all()) {
+	for (const b of [...q.boards.all(user.id), ...sharedWith(user)]) {
 		const all = t => words.every(w => t.toLowerCase().includes(w))
 		if (all(b.title)) hits.push({ board: b.id, title: b.title, rank: 0 })
 		for (const c of cardsOf(b)) {
@@ -260,6 +357,16 @@ function search(text) {
 }
 
 const linkOf = b => `${BASE}/b/${b.id}?k=${b.key}`
+const workspaceLink = u => `${BASE}/alle?k=${u.key}`
+
+// Wem ein Brett gehört. Dessen Name steht in Anleitungen und Hinweisen statt eines festen Besitzers.
+const ownerOf = board => q.user.get(board.owner) || firstAdmin()
+const hostOf = board => ownerOf(board).name
+// Geteilte Bretter, deren Zugang noch gilt.
+const sharedWith = u => q.sharedBoards.all(u.id).filter(b => b.until === null || b.until > Date.now())
+const userOut = u => ({ id: u.id, handle: u.handle, name: u.name })
+
+const shareLink = x => `${BASE}/b/${x.board}?k=${x.key}`
 
 function actorOf(board, who) {
 	let a = board.actors[who.name]
@@ -277,9 +384,13 @@ function snapshot(board, who) {
 	const live = Object.fromEntries(liveOf(board))
 	return {
 		board: { id: board.id, title: board.title, goal: board.goal, created: board.created, updated: board.updated },
-		link: linkOf(board),
+		// Gäste bekommen nur ihren eigenen Link zu sehen, nie den vollen.
+		link: who.role ? `${BASE}/b/${board.id}?k=${who.key}` : linkOf(board),
 		me: who.name,
 		owner: who.owner,
+		host: hostOf(board),
+		hostHandle: ownerOf(board).handle,
+		...(who.role ? { role: who.role, share: who.share, expires: who.expires, member: !!who.user } : {}),
 		voices: VOICES,
 		actors: board.actors,
 		presence: live,
@@ -376,8 +487,8 @@ function addSection(board, who, input) {
 	const title = str(input.title, 'title', 120, true)
 	const all = sectionsOf(board)
 	const order = all.reduce((m, s) => Math.max(m, s.order), 0) + 1
-	const data = { title, text: str(input.text, 'text', 1000), by: who.name, ts: Date.now(), order, lane: all.length % LANES, x: null, y: null }
-	if (input.x !== undefined && input.x !== null) Object.assign(data, { x: num(input.x, 'x'), y: num(input.y, 'y') })
+	const data = { title, text: str(input.text, 'text', 1000), by: who.name, share: who.share, ts: Date.now(), order, lane: all.length % LANES, x: null, y: null }
+	if (input.x !== undefined && input.x !== null) Object.assign(data, { x: place(input.x, 'x'), y: place(input.y, 'y') })
 	return insertItem(board, 'section', input.id, data)
 }
 
@@ -394,6 +505,85 @@ function findSection(board, who, wanted, created) {
 
 const STATUS = ['open', 'doing', 'done']
 const CHARTS = ['bar', 'column', 'line', 'area', 'donut']
+
+// ---------------------------------------------------------------- Tabellen
+
+function cleanColumn(x, c, values) {
+	if (typeof x === 'string' || x === null || x === undefined) x = { name: x }
+	if (typeof x !== 'object' || Array.isArray(x)) throw bad('Jede Spalte ist ein Text oder ein Objekt mit "name" und "type"')
+	const name = str(x.name, 'columns.name', 60) || letter(c)
+	const type = x.type ?? guessColumn(name, values).type
+	if (!TABLE_TYPES.includes(type)) throw bad(`"columns.type" ist eines von: ${TABLE_TYPES.join(', ')}`)
+	const col = { name, type }
+	if (type === 'money') {
+		col.currency = str(x.currency || guessColumn(name, values).currency || 'EUR', 'columns.currency', 3).toUpperCase()
+		if (!/^[A-Z]{3}$/.test(col.currency)) throw bad('"currency" ist ein Code wie EUR, CHF oder USD')
+	}
+	if (type === 'choice') {
+		const given = x.options ?? guessColumn(name, values).options ?? [...new Set(values.filter(v => typeof v === 'string' && v.trim() && v[0] !== '=').map(v => v.trim()))]
+		col.options = [...new Set(list(given.slice?.(0, 20) ?? given, 'columns.options', 20).map(o => str(o, 'columns.options', 40, true)))]
+	}
+	if (x.digits !== undefined && x.digits !== null) col.digits = Math.min(6, Math.max(0, Math.round(num(x.digits, 'columns.digits'))))
+	if (x.bar === true && ['number', 'money', 'percent'].includes(type)) col.bar = true
+	return col
+}
+
+function cleanCell(v, col, where) {
+	if (v === undefined || v === null) return null
+	if (typeof v === 'boolean') return v
+	if (typeof v === 'number') return num(v, where)
+	if (typeof v !== 'string') throw bad(`${where}: Eine Zelle ist eine Zahl, ein Text, true/false oder null`)
+	if (v.length > TABLE.cell) throw bad(`${where} ist zu lang (höchstens ${TABLE.cell} Zeichen)`)
+	const out = readInput(v, col)
+	return typeof out === 'number' ? num(out, where) : out
+}
+
+// Zeilen dürfen Listen sein oder Objekte mit den Spaltennamen als Schlüssel.
+function tableData(columnsIn, rowsIn, trim = false) {
+	const raw = list(rowsIn, 'rows', TABLE.rows)
+	const cols = list(columnsIn, 'columns', TABLE.cols)
+	if (!cols.length) throw bad('"columns" braucht mindestens eine Spalte, z. B. ["Teil", {"name":"Preis","type":"money"}]')
+	const names = cols.map(x => typeof x === 'string' ? x : x?.name)
+	const asList = raw.map((r, i) => {
+		if (Array.isArray(r)) {
+			if (r.length > cols.length && !trim) throw bad(`Zeile ${i + 1} hat ${r.length} Werte, es gibt aber nur ${cols.length} Spalten`)
+			return r.slice(0, cols.length)
+		}
+		if (r && typeof r === 'object') return names.map(n => r[n] ?? null)
+		throw bad(`Zeile ${i + 1} ist eine Liste von Werten`)
+	})
+	const columns = cols.map((x, c) => cleanColumn(x, c, asList.map(r => r[c])))
+	const rows = asList.map((r, i) => columns.map((col, c) => cleanCell(r[c], col, `Zelle ${address(i, c)}`)))
+	return { columns, rows }
+}
+
+function patchTable(card, input) {
+	let next = { columns: card.columns, rows: card.rows }
+	if (has(input, 'columns') || has(input, 'rows')) next = tableData(has(input, 'columns') ? input.columns : card.columns, has(input, 'rows') ? input.rows : card.rows, !has(input, 'rows'))
+	const rows = next.rows.map(r => [...r])
+	if (has(input, 'cells')) {
+		if (!input.cells || typeof input.cells !== 'object' || Array.isArray(input.cells)) throw bad('"cells" ist ein Objekt wie {"B3": 12, "C3": "=B3*2"}')
+		const keys = Object.keys(input.cells)
+		if (keys.length > 5000) throw bad('"cells" hat zu viele Einträge (höchstens 5000)')
+		for (const k of keys) {
+			const at = parseAddress(k)
+			if (!at || at.c >= next.columns.length) throw bad(`Die Zelle "${k}" gibt es nicht. Spalten gehen von A bis ${letter(next.columns.length - 1)}, Zeilen beginnen bei 1 unter der Kopfzeile`)
+			if (at.r >= TABLE.rows) throw bad(`Höchstens ${TABLE.rows} Zeilen`)
+			while (rows.length <= at.r) rows.push(next.columns.map(() => null))
+			rows[at.r][at.c] = cleanCell(input.cells[k], next.columns[at.c], `Zelle ${k}`)
+		}
+	}
+	if (has(input, 'addRows')) {
+		const more = tableData(next.columns, input.addRows).rows
+		if (rows.length + more.length > TABLE.rows) throw bad(`Höchstens ${TABLE.rows} Zeilen`)
+		rows.push(...more)
+	}
+	return { columns: next.columns, rows }
+}
+
+const checkChart = c => {
+	if (c.chart === 'donut' && (!c.data || c.data.length > 8 || c.data.some(d => d.value < 0))) throw bad('"donut" braucht "data" mit höchstens 8 positiven Werten')
+}
 
 // Prüft die Felder, die zur Art der Karte gehören. Bei PATCH nur die mitgeschickten.
 function cardFields(kind, input, patch) {
@@ -450,7 +640,11 @@ function cardFields(kind, input, patch) {
 			return raw.map(d => ({ label: str(d?.label, 'data.label', 80, true), value: num(d?.value, 'data.value') }))
 		})
 		if (has(input, 'data') && !many) out.series = out.labels = null
-		if (!patch && out.chart === 'donut' && (many || out.data.length > 8 || out.data.some(d => d.value < 0))) throw bad('"donut" braucht "data" mit höchstens 8 positiven Werten')
+		if (!patch) checkChart(out)
+	}
+	if (kind === 'table') {
+		if (!patch) Object.assign(out, tableData(input.columns, input.rows))
+		take('total', () => input.total === true)
 	}
 	if (kind === 'svg') take('svg', () => {
 		const svg = str(input.svg, 'svg', 300000, true)
@@ -517,11 +711,11 @@ function addCard(board, who, input, extra = {}) {
 	const order = cardsOf(board).filter(c => c.section === (section?.id ?? null)).reduce((m, c) => Math.max(m, c.order), 0) + 1
 	const card = insertItem(board, 'card', input.id, {
 		kind, ...fields, ...extra, section: section?.id ?? null, order,
-		x: free ? num(input.x, 'x') : null, y: free ? num(input.y, 'y') : null,
-		by: who.name, ts: Date.now(), comments: [], votes: {},
+		x: free ? place(input.x, 'x') : null, y: free ? place(input.y, 'y') : null,
+		by: who.name, share: who.share, ts: Date.now(), comments: [], votes: {},
 	})
 	created.push(card)
-	for (const t of targets) created.push(insertItem(board, 'link', null, { from: card.id, to: t.id, label: str(t.label, 'to.label', 80), by: who.name }))
+	for (const t of targets) created.push(insertItem(board, 'link', null, { from: card.id, to: t.id, label: str(t.label, 'to.label', 80), by: who.name, share: who.share }))
 	record(board, who, { type: 'card', card: card.id, kind, title: labelOf(card), section: section?.title || '', text: kind === 'note' ? card.text : '' }, created)
 	return card
 }
@@ -533,6 +727,8 @@ function patchCard(board, who, id, input) {
 	let content = false
 	const fields = cardFields(card.kind, input, true)
 	if (has(input, 'append')) fields.text = str((card.text || '') + input.append, 'text', 20000)
+	if (card.kind === 'chart') checkChart({ ...card, ...fields })
+	if (card.kind === 'table' && ['columns', 'rows', 'cells', 'addRows'].some(k => has(input, k))) Object.assign(fields, patchTable(card, input))
 	for (const [k, v] of Object.entries(fields)) {
 		if (JSON.stringify(card[k]) !== JSON.stringify(v)) {
 			card[k] = v
@@ -542,7 +738,7 @@ function patchCard(board, who, id, input) {
 	}
 	let moved = false
 	if (has(input, 'section')) {
-		if (input.section === null) Object.assign(card, { section: null, x: num(input.x, 'x'), y: num(input.y, 'y') })
+		if (input.section === null) Object.assign(card, { section: null, x: place(input.x, 'x'), y: place(input.y, 'y') })
 		else Object.assign(card, { section: findSection(board, who, input.section, changed).id, x: null, y: null })
 		moved = true
 	}
@@ -575,6 +771,8 @@ function removeItem(board, who, id, type, label) {
 	}
 	for (const g of gone) {
 		const { id: _i, type: _t, ...data } = parseItem(q.item.get(board.id, g))
+		// Gäste holen nur zurück, was sie selbst gelöscht haben.
+		data.goneBy = who.share
 		q.saveItem.run(JSON.stringify(data), 1, board.id, g)
 	}
 	if (type === 'link') silent(board, [], gone)
@@ -586,25 +784,182 @@ function removeItem(board, who, id, type, label) {
 
 const TRY_WINDOW = 10 * 60000
 const tries = new Map()
-let publicTries = []
-function login(req, res, input) {
+let publicTries = [], allTries = [], joined = []
+
+// Gegen Raten: je Adresse, aus dem Internet und insgesamt. miss() zählt einen Fehlversuch.
+function guard(req) {
 	// Cloudflare setzt CF-Connecting-IP. Aus dem Heimnetz fehlt der Header.
 	const outside = req.headers['cf-connecting-ip']
 	const ip = String(outside || req.headers['x-forwarded-for'] || req.socket.remoteAddress).split(',').pop().trim()
 	const now = Date.now()
 	for (const [k, v] of tries) if (now - v.at(-1) > TRY_WINDOW) tries.delete(k)
 	publicTries = publicTries.filter(t => now - t < 3600000)
+	allTries = allTries.filter(t => now - t < 3600000)
 	const recent = (tries.get(ip) || []).filter(t => now - t < TRY_WINDOW)
 	if (recent.length >= 10) throw new Fail(429, 'Zu viele Versuche. Warte zehn Minuten.')
 	// Gegen Raten von vielen Adressen aus. Das Heimnetz bleibt davon unberührt.
 	if (outside && publicTries.length >= 100) throw new Fail(429, 'Gerade gibt es zu viele falsche Anmeldungen aus dem Internet. Versuch es in einer Stunde oder aus dem Heimnetz.')
-	if (!same(input.password || '', PASSWORD)) {
-		tries.set(ip, [...recent, now])
-		if (outside) publicTries.push(now)
-		throw new Fail(401, 'Das Passwort stimmt nicht')
+	// Die Absenderadresse lässt sich im Heimnetz fälschen, deshalb zählt auch die Summe.
+	if (allTries.length >= 300) throw new Fail(429, 'Gerade gibt es zu viele falsche Anmeldungen. Versuch es in einer Stunde.')
+	return {
+		miss() {
+			allTries.push(now)
+			tries.set(ip, [...recent, now])
+			if (outside) publicTries.push(now)
+		},
+		hit: () => tries.delete(ip),
 	}
-	tries.delete(ip)
-	send(res, 200, { ok: true }, { 'Set-Cookie': cookie('db_session', sessionToken) })
+}
+
+const me = u => ({ ...userOut(u), admin: !!u.admin })
+const session = u => ({ 'Set-Cookie': cookie('db_session', userToken(u)) })
+const saveUser = u => q.saveUser.run(u.name, u.hash, u.admin, u.key, u.blocked, u.id)
+const atless = text => String(text ?? '').trim().replace(/^@/, '').toLowerCase()
+
+function userOf(req) {
+	const c = cookies(req).db_session
+	if (!c) return null
+	if (sessionToken && q.setting.get('legacyLogin')?.value === '1' && same(c, sessionToken)) {
+		const admin = firstAdmin()
+		return admin.blocked ? null : admin
+	}
+	const u = q.user.get(c.split('.')[0])
+	return u && !u.blocked && same(c, userToken(u)) ? u : null
+}
+
+async function login(req, res, input) {
+	const g = guard(req)
+	const handle = atless(input.handle)
+	// Ohne @Namen meldet sich wie vor den Konten das Admin-Konto an.
+	const u = handle ? q.userByHandle.get(handle) : firstAdmin()
+	const ok = await checkPassword(input.password ?? '', u?.hash)
+	if (!u || !ok) {
+		g.miss()
+		throw new Fail(401, handle ? 'Name oder Passwort stimmt nicht' : 'Das Passwort stimmt nicht')
+	}
+	if (u.blocked) throw new Fail(403, 'Dieses Konto ist gesperrt.')
+	g.hit()
+	send(res, 200, { ok: true, user: me(u) }, session(u))
+}
+
+function newPassword(pw) {
+	if (typeof pw !== 'string' || pw.length < 8) throw bad('Das Passwort braucht mindestens 8 Zeichen')
+	if (pw.length > 200) throw bad('Das Passwort ist zu lang (höchstens 200 Zeichen)')
+	return pw
+}
+function newHandle(text) {
+	const handle = atless(text)
+	if (!HANDLE.test(handle)) throw bad('Der @Name hat 2 bis 24 Zeichen: Kleinbuchstaben a–z, Ziffern und _')
+	if (RESERVED.has(handle)) throw new Fail(409, `@${handle} ist reserviert. Nimm einen anderen.`)
+	if (q.userByHandle.get(handle)) throw new Fail(409, `@${handle} ist schon vergeben. Nimm einen anderen.`)
+	return handle
+}
+// Klammern und @ bleiben für Agents und Konten reserviert, damit niemand einen anderen nachahmt.
+const personName = (text, fallback) => cleanName(String(text ?? '').replace(/[()@]/g, '')) || fallback
+
+async function register(req, res, input) {
+	const g = guard(req)
+	const now = Date.now()
+	joined = joined.filter(t => now - t < 3600000)
+	if (joined.length >= 30) throw new Fail(429, 'Gerade melden sich sehr viele an. Versuch es in einer Stunde.')
+	const open = registration() === 'public'
+	// Wer den ganzen Einladungslink einfügt, meint den Schlüssel darin.
+	const code = open ? '' : str(input.invite, 'invite', 300).replace(/^.*[?&]einladung=/, '').replace(/[&#].*$/, '')
+	const valid = () => {
+		const x = code && q.invite.get(code)
+		return !!x && !x.used && !over(x)
+	}
+	if (!open && !valid()) {
+		g.miss()
+		throw new Fail(403, code ? 'Dieser Registrierungsschlüssel gilt nicht (mehr). Frag nach einem neuen.' : 'Hier geht die Registrierung nur mit Registrierungsschlüssel.')
+	}
+	newHandle(input.handle)
+	const hash = await hashPassword(newPassword(input.password))
+	// Während des Rechnens kann jemand schneller gewesen sein.
+	const handle = newHandle(input.handle)
+	if (!open && !valid()) throw new Fail(403, 'Dieser Registrierungsschlüssel wurde gerade benutzt.')
+	const u = { id: randomBytes(6).toString('hex'), handle, name: personName(input.name, handle), hash, admin: 0, key: newKey(), created: Date.now(), blocked: 0 }
+	q.addUser.run(u.id, u.handle, u.name, u.hash, 0, u.key, u.created)
+	if (!open) q.useInvite.run(u.created, u.id, code)
+	joined.push(now)
+	g.hit()
+	send(res, 201, { ok: true, user: me(u) }, session(u))
+}
+
+async function meApi(req, res, u, sub) {
+	const m = req.method
+	if (m === 'GET' && !sub) return send(res, 200, { ...me(u), link: workspaceLink(u), registration: registration() })
+	if (m === 'POST' && sub === 'key') {
+		u.key = newKey()
+		saveUser(u)
+		return send(res, 200, { ok: true, link: workspaceLink(u) })
+	}
+	if (m === 'PATCH' && !sub) {
+		const input = await jsonBody(req, 4096)
+		let hash = u.hash
+		if (has(input, 'password')) {
+			const g = guard(req)
+			newPassword(input.password)
+			if (!await checkPassword(input.current ?? '', u.hash)) {
+				g.miss()
+				throw new Fail(403, 'Das bisherige Passwort stimmt nicht')
+			}
+			hash = await hashPassword(input.password)
+		}
+		// Neu laden: Ein Admin kann das Konto inzwischen gesperrt haben.
+		const fresh = q.user.get(u.id)
+		if (fresh.blocked) throw new Fail(403, 'Dieses Konto ist gesperrt.')
+		if (has(input, 'name')) fresh.name = personName(str(input.name, 'name', 30), fresh.handle)
+		if (hash !== fresh.hash) {
+			fresh.hash = hash
+			// Der alte Cookie aus der Zeit vor den Konten hängt am alten Passwort.
+			if (fresh.admin) q.saveSetting.run('legacyLogin', '0')
+		}
+		saveUser(fresh)
+		return send(res, 200, { ok: true, user: me(fresh) }, session(fresh))
+	}
+	throw new Fail(404, 'Diese Adresse gibt es nicht')
+}
+
+const inviteOut = x => ({ code: x.code, note: x.note, created: x.created, expires: x.expires, used: x.used, user: x.user ? q.user.get(x.user)?.handle ?? null : null, ended: !x.used && over(x), link: `${BASE}/?einladung=${x.code}` })
+
+async function adminApi(req, res, u, id, sub) {
+	if (!u.admin) throw new Fail(403, 'Das darf nur ein Admin')
+	const m = req.method
+	if (m === 'GET' && !id) return send(res, 200, {
+		registration: registration(),
+		// Bewusst ohne Zahl der Bretter und ohne letzte Anmeldung: Wer wann was tut, geht den Admin nichts an.
+		users: q.users.all().map(x => ({ ...me(x), blocked: !!x.blocked })),
+		invites: q.invites.all().map(inviteOut),
+	})
+	const input = m === 'DELETE' ? {} : await jsonBody(req, 4096)
+	if (m === 'PATCH' && !id) {
+		if (!['private', 'public'].includes(input.registration)) throw bad('"registration" ist private (nur mit Schlüssel) oder public (jeder)')
+		q.saveSetting.run('registration', input.registration)
+		return send(res, 200, { ok: true, registration: registration() })
+	}
+	if (id === 'invites' && m === 'POST' && !sub) {
+		if (q.invites.all().filter(x => !x.used && !over(x)).length >= 100) throw bad('Mehr als 100 offene Schlüssel gehen nicht. Lösch erst alte.')
+		const x = { code: randomBytes(9).toString('base64url'), note: personName(str(input.note, 'note', 60), ''), by: u.id, created: Date.now(), expires: until(has(input, 'days') ? input.days : 30), used: null, user: null }
+		q.addInvite.run(x.code, x.note, x.by, x.created, x.expires)
+		return send(res, 201, inviteOut(x))
+	}
+	if (id === 'invites' && m === 'DELETE' && sub) {
+		if (!q.dropInvite.run(sub).changes) throw new Fail(404, 'Diesen offenen Schlüssel gibt es nicht')
+		return send(res, 200, { ok: true })
+	}
+	if (id === 'users' && m === 'PATCH' && sub) {
+		const x = q.user.get(sub)
+		if (!x) throw new Fail(404, 'Dieses Konto gibt es nicht')
+		if (x.id === u.id) throw bad('Dein eigenes Konto sperrst oder entmachtest du hier nicht')
+		if (has(input, 'blocked')) x.blocked = input.blocked ? 1 : 0
+		if (has(input, 'admin')) x.admin = input.admin ? 1 : 0
+		saveUser(x)
+		if (x.blocked) cutUser(x.id)
+		push('*', { type: 'boards' })
+		return send(res, 200, { ok: true })
+	}
+	throw new Fail(404, 'Diese Adresse gibt es nicht')
 }
 
 function keyFrom(req, url) {
@@ -612,37 +967,136 @@ function keyFrom(req, url) {
 	return auth.startsWith('Bearer ') ? auth.slice(7).trim() : url.searchParams.get('k') || ''
 }
 
-function agentName(req, url) {
+function agentName(req, url, host, taken = []) {
 	let name = url.searchParams.get('as') || req.headers['x-agent'] || ''
 	if (!url.searchParams.get('as')) {
 		// curl schickt Umlaute als UTF-8, fetch als Latin-1.
 		const utf8 = Buffer.from(String(name), 'latin1').toString('utf8')
-		if (!utf8.includes('\ufffd')) name = utf8
+		if (!utf8.includes('�')) name = utf8
 	}
-	name = name.replace(/[\x00-\x1f<>]/g, '').trim().slice(0, 30) || 'Agent'
-	// Niemand mit Agent-Link darf sich als der Mensch ausgeben.
-	return name.toLowerCase() === OWNER.toLowerCase() ? `${name} (Agent)` : name
+	name = cleanName(String(name).replace(/@/g, '')) || 'Agent'
+	// Niemand mit Agent-Link darf sich als der Mensch ausgeben, auch nicht als ein Gast.
+	return name in {} || [host, ...taken].some(x => x.toLowerCase() === name.toLowerCase()) ? `${name} (Agent)` : name
 }
 
-const isOwner = req => {
-	const c = cookies(req).db_session
-	return !!c && same(c, sessionToken)
+const over = x => x.expires !== null && x.expires <= Date.now()
+const blocked = id => !!id && !!q.user.get(id)?.blocked
+function guest(x, name, human, host) {
+	if (over(x)) throw Object.assign(new Fail(401, `Dieser Zugang ist abgelaufen. Bitte ${host} um einen neuen Link.`), { ended: true })
+	if (blocked(x.user)) throw Object.assign(new Fail(401, 'Dieses Konto ist gesperrt.'), { ended: true })
+	return { name, human, owner: false, browser: human, role: x.role, share: x.id, key: x.key, expires: x.expires, host, ...(x.user ? { user: x.user } : {}) }
+}
+// Ob ein laufender Abruf noch gelten darf, nachdem Zeit vergangen ist.
+const stillIn = (board, who) => !blocked(who.user) && !blocked(board.owner) && (!who.role || q.shares.all(board.id).some(x => x.id === who.share && !over(x) && x.role === who.role))
+
+// Offene Verbindungen sofort kappen. Wer noch darf, verbindet sich von selbst neu.
+function cut(board, test) {
+	for (const res of streams.get(board.id) || []) if (test(res.who)) res.end()
+	for (const w of [...(waiters.get(board.id) || [])]) if (test(w.who)) w.done([])
+}
+// Gesperrtes Konto: seine eigenen Verbindungen und alles auf seinen Brettern.
+function cutUser(id) {
+	for (const [channel, set] of streams) {
+		const theirs = q.board.get(channel)?.owner === id
+		for (const res of [...set]) if (theirs || res.who?.user === id) res.end()
+	}
+	for (const [channel, set] of waiters) {
+		const theirs = q.board.get(channel)?.owner === id
+		for (const w of [...set]) if (theirs || w.who?.user === id) w.done([])
+	}
+}
+
+const DAY = 86400000
+const until = days => {
+	if (days === null || days === undefined) return null
+	if (![1, 7, 30].includes(days)) throw bad('"days" ist 1, 7, 30 oder null (unbegrenzt)')
+	return Date.now() + days * DAY
+}
+const roleOf = role => {
+	if (!ROLES.includes(role)) throw bad(`"role" ist eines von: ${ROLES.join(', ')}`)
+	return role
+}
+function shareOut(x) {
+	const u = x.user && q.user.get(x.user)
+	// Konten melden sich selbst an und brauchen keinen Link.
+	return { id: x.id, name: x.name, role: x.role, created: x.created, expires: x.expires, seen: x.seen, ended: over(x), ...(u ? { user: { handle: u.handle, name: u.name, blocked: !!u.blocked } } : { link: shareLink(x) }) }
+}
+
+// Zugänge verwaltet nur, wem das Brett gehört.
+async function sharesApi(req, res, board, who, id, input) {
+	ownerOnly(who)
+	const all = q.shares.all(board.id), m = req.method
+	if (m === 'GET' && !id) return send(res, 200, { shares: all.map(shareOut) })
+	if (m === 'POST' && !id) {
+		const is = a => b => a.toLowerCase() === b.toLowerCase()
+		const taken = n => [who.host, 'Gast', 'Agent'].some(is(n)) || all.some(x => is(n)(x.name)) || Object.entries(board.actors).some(([k, a]) => !a.human && is(n)(k))
+		if (all.length >= 50) throw bad('Mehr als 50 Zugänge gehen nicht. Lösch erst alte.')
+		let name, user = null
+		if (has(input, 'user')) {
+			const u = q.user.get(str(input.user, 'user', 40, true))
+			if (!u || u.blocked) throw new Fail(404, 'Dieses Konto gibt es nicht')
+			if (u.id === board.owner) throw bad('Das Brett gehört dir schon')
+			if (all.some(x => x.user === u.id)) throw new Fail(409, `@${u.handle} ist schon eingeladen. Die Rechte änderst du in der Liste.`)
+			// Heißt schon jemand so, steht der @Name auf dem Brett.
+			name = [u.name, `@${u.handle}`].find(n => !taken(n))
+			if (!name) throw new Fail(409, `@${u.handle} lässt sich hier nicht eindeutig benennen.`)
+			user = u.id
+		} else {
+			name = personName(str(input.name, 'name', 30, true), '')
+			if (!name || name in {}) throw bad('Dieser Name geht nicht')
+			if (taken(name)) throw new Fail(409, `„${name}“ gibt es hier schon. Nimm einen anderen Namen.`)
+		}
+		const x = { id: randomBytes(6).toString('hex'), board: board.id, key: newKey(), name, role: roleOf(input.role), created: Date.now(), expires: until(input.days), seen: null, user }
+		q.addShare.run(x.id, x.board, x.key, x.name, x.role, x.created, x.expires, x.user)
+		if (user) push('*', { type: 'boards' })
+		return send(res, 201, shareOut(x))
+	}
+	const x = all.find(x => x.id === id)
+	if (!x) throw new Fail(404, 'Diesen Zugang gibt es nicht (mehr)')
+	if (m === 'PATCH') {
+		if (has(input, 'role')) x.role = roleOf(input.role)
+		if (has(input, 'days')) x.expires = until(input.days)
+		q.saveShare.run(x.role, x.expires, x.id)
+		cut(board, w => w.share === x.id)
+		if (x.user) push('*', { type: 'boards' })
+		return send(res, 200, shareOut(x))
+	}
+	if (m === 'DELETE') {
+		q.dropShare.run(x.id)
+		cut(board, w => w.share === x.id)
+		if (x.user) push('*', { type: 'boards' })
+		return send(res, 200, { ok: true })
+	}
+	throw new Fail(404, 'Diese Adresse gibt es nicht')
 }
 
 function accessBoard(req, url, board) {
-	const key = keyFrom(req, url)
+	const owner = ownerOf(board), host = owner.name
+	if (owner.blocked) throw new Fail(403, 'Dieses Brett ist gesperrt.')
+	const key = keyFrom(req, url), shares = q.shares.all(board.id)
 	if (key) {
-		if (!same(key, board.key) && !same(key, workspaceKey())) throw new Fail(401, 'Der Schlüssel im Link stimmt nicht (mehr). Bitte um einen neuen Link.')
-		return { name: agentName(req, url), human: false, owner: false, browser: false }
+		const x = shares.find(x => same(key, x.key))
+		if (x) return guest(x, `${agentName(req, url, host)} (${x.name})`, false, host)
+		if (!same(key, board.key) && !same(key, owner.key)) throw new Fail(401, 'Der Schlüssel im Link stimmt nicht (mehr). Bitte um einen neuen Link.')
+		// Auch frühere Namen von Menschen auf diesem Brett bleiben ihnen vorbehalten, etwa nach einer Umbenennung.
+		const people = Object.entries(board.actors).filter(([, a]) => a.human).map(([n]) => n)
+		return { name: agentName(req, url, host, [...shares.map(x => x.name), ...people]), human: false, owner: false, browser: false, host }
 	}
-	if (isOwner(req)) return { name: OWNER, human: true, owner: true, browser: true }
+	const u = userOf(req)
+	if (u && u.id === owner.id) return { name: host, human: true, owner: true, browser: true, user: u.id, host }
+	const mine = u && shares.find(x => x.user === u.id)
+	if (mine) return guest(mine, mine.name, true, host)
 	const c = cookies(req)[`db_${board.id}`]
-	if (c && same(c, boardCookie(board))) return { name: 'Gast', human: true, owner: false, browser: true }
+	const x = c && shares.find(x => same(c, shareCookie(x)))
+	if (x) return guest(x, x.name, true, host)
+	if (c && same(c, boardCookie(board))) return { name: 'Gast', human: true, owner: false, browser: true, host }
+	if (c) throw Object.assign(new Fail(401, `Dieser Zugang gilt nicht mehr. Bitte ${host} um einen neuen Link.`), { ended: true })
+	if (u) throw new Fail(403, 'Dieses Brett ist nicht mit dir geteilt. Frag die Person, der es gehört.')
 	throw new Fail(401, 'Nicht angemeldet. Agents brauchen den Link mit ?k=…')
 }
 
 const ownerOnly = who => {
-	if (!who.owner) throw new Fail(403, `Das darf nur ${OWNER}. Schlag es auf dem Brett vor und warte auf die Antwort.`)
+	if (!who.owner) throw new Fail(403, `Das darf nur ${who.host}. Schlag es auf dem Brett vor und warte auf die Antwort.`)
 }
 
 // ---------------------------------------------------------------- Auslieferung
@@ -683,12 +1137,13 @@ const wantsPage = (req, url) => {
 	return url.searchParams.get('format') !== 'md' && accept.includes('text/html') && !accept.includes('text/markdown')
 }
 
-function stream(req, res, channel, hello) {
+function stream(req, res, channel, hello, who = { owner: true }) {
+	res.who = who
 	res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no' })
 	res.write(`retry: 1500\ndata: ${JSON.stringify({ ...hello, now: Date.now() })}\n\n`)
 	const set = bucket(streams, channel, () => new Set())
 	set.add(res)
-	const beat = setInterval(() => res.write(': \n\n'), 20000)
+	const beat = setInterval(() => lapsed(who) ? res.end() : res.writableEnded || res.write(': \n\n'), 20000)
 	req.on('close', () => {
 		clearInterval(beat)
 		set.delete(res)
@@ -702,11 +1157,13 @@ function wait(req, res, url, board, who) {
 	const seconds = Math.min(90, Math.max(0, Number(url.searchParams.get('timeout') ?? 55) || 0))
 	const onlyHuman = url.searchParams.get('only') === 'human'
 	const fresh = () => q.eventsSince.all(board.id, since).map(parseEvent).filter(e => e.by !== who.name && (!onlyHuman || e.human))
-	const answer = events => send(res, 200, {
+	// Wer nur zuschaut, taucht auf dem Brett nicht auf.
+	const present = (...a) => who.role !== 'view' && showPresent(...a)
+	const answer = events => !stillIn(board, who) ? send(res, 401, { error: 'Dieser Zugang wurde geändert oder beendet.' }) : send(res, 200, {
 		seq: Math.max(since, events.at(-1)?.seq ?? 0),
 		events: events.map(e => ({ ...e, ts: new Date(e.ts).toISOString() })),
 		...(events.length ? {} : { hint: openOf(cardsOf(board), who.name).length ? 'Noch nichts Neues. Mit derselben seq noch einmal warten.'
-			: `Noch nichts Neues, und von dir ist keine Frage offen. Brauchst du etwas von ${OWNER}, leg es als "question" oder "options" hin. Bist du fertig, melde dich mit POST /done ab. Sonst mit derselben seq noch einmal warten.` }),
+			: `Noch nichts Neues, und von dir ist keine Frage offen. Brauchst du etwas von ${who.host}, leg es als "question" oder "options" hin. Bist du fertig, melde dich mit POST /done ab. Sonst mit derselben seq noch einmal warten.` }),
 	})
 	const first = fresh()
 	const read = events => present(board, who.name, { doing: 'read', heard: events.some(e => e.human) })
@@ -715,7 +1172,7 @@ function wait(req, res, url, board, who) {
 	const set = bucket(waiters, board.id, () => new Set())
 	const listening = () => [...set].filter(w => w.name === who.name).length
 	let over = false
-	const w = { name: who.name, onlyHuman, done: events => finish(events) }
+	const w = { who, name: who.name, onlyHuman, done: events => finish(events) }
 	// events: es gibt Neues, []: Zeit abgelaufen, null: der Agent hat aufgelegt
 	const finish = events => {
 		if (over) return
@@ -735,35 +1192,67 @@ function wait(req, res, url, board, who) {
 	present(board, who.name, { doing: 'wait', listening: listening(), thought: '' })
 }
 
-function saveImage(board, data) {
+// Gäste: höchstens 120 Änderungen in der Minute, 40 offene Verbindungen und 300 MB Bilder auf einem Brett.
+const paces = new Map()
+function throttle(share) {
+	const now = Date.now()
+	for (const [k, v] of paces) if (now - v.at > 60000) paces.delete(k)
+	const p = bucket(paces, share, () => ({ at: now, n: 0 }))
+	if (++p.n > 120) throw new Fail(429, 'Das waren sehr viele Änderungen auf einmal. Warte eine Minute.')
+}
+function crowd(board, who) {
+	if (who.role && [...(streams.get(board.id) || []), ...(waiters.get(board.id) || [])].filter(x => x.who.share === who.share).length >= 40) throw new Fail(429, 'Über diesen Link sind zu viele Verbindungen offen.')
+}
+function saveImage(board, data, who) {
 	const type = sniff(data)
 	if (!type) throw bad('Das ist kein PNG, JPEG, WebP oder GIF')
 	const file = `${createHash('sha256').update(data).digest('hex').slice(0, 24)}.${IMAGE_TYPES[type]}`
 	fs.mkdirSync(path.join(DATA, 'files', board.id), { recursive: true })
-	fs.writeFileSync(path.join(DATA, 'files', board.id, file), data)
+	const dir = path.join(DATA, 'files', board.id)
+	if (who.role && fs.readdirSync(dir).reduce((n, f) => n + fs.statSync(path.join(dir, f)).size, data.length) > 300 * 1024 * 1024) throw new Fail(413, `Auf diesem Brett liegen schon sehr viele Bilder. Frag ${who.host}.`)
+	fs.writeFileSync(path.join(dir, file), data)
 	const size = measure(data, type)
 	return { file, ...(size ? { w: size[0], h: size[1] } : {}) }
 }
 
-async function imageOf(board, input) {
-	if (input?.data) return saveImage(board, Buffer.from(str(input.data, 'data', 1400000).replace(/^data:[^,]*,/, ''), 'base64'))
+async function pictureOf(input) {
+	if (input?.data) return { data: Buffer.from(str(input.data, 'data', 1400000).replace(/^data:[^,]*,/, ''), 'base64') }
 	if (!input?.url) throw bad('Ein Bild braucht "url" (direkte Adresse der Bilddatei) oder "data" (Base64). Dateien gehen über /images.')
 	const { data } = await fetchImage(str(input.url, 'url', 2000))
-	return { ...saveImage(board, data), source: new URL(input.url).hostname.replace(/^www\./, '') }
+	return { data, more: { source: new URL(input.url).hostname.replace(/^www\./, '') } }
 }
 
 async function boardApi(req, res, url, board, parts) {
-	const who = accessBoard(req, url, board)
+	let who = accessBoard(req, url, board)
 	const m = req.method
 	const [what, id, sub] = parts
 	const actor = () => actorOf(board, who)
+	if (who.role) q.seeShare.run(Date.now(), who.share)
+	const check = () => {
+		if (what === 'shares') ownerOnly(who)
+		const no = refuse(who, who.host, m, parts, {
+			item: (type, id) => getItem(board, id, type, { card: 'Karte', section: 'Bereich', link: 'Pfeil' }[type]),
+			others: section => cardsOf(board).some(c => c.section === section && c.share !== who.share),
+		})
+		if (no) throw new Fail(403, no)
+	}
+	// Nach jedem Warten gilt das Brett von vorhin nicht mehr: Schlüssel, Rechte und Inhalt können sich geändert haben.
+	// Wer mit dem alten Stand weiterarbeitet, schreibt ihn zurück, samt altem Schlüssel.
+	const again = () => {
+		board = loadBoard(board.id)
+		who = accessBoard(req, url, board)
+		check()
+	}
+	check()
+	if (m === 'GET' && what === 'shares' && !id) return sharesApi(req, res, board, who)
 
 	if (m === 'GET') {
 		if (!what) return send(res, 200, snapshot(board, who))
-		if (what === 'text') return send(res, 200, boardAsText(snapshot(board, who), OWNER))
-		if (what === 'stream') return stream(req, res, board.id, { type: 'hello', version: VERSION, ...snapshot(board, who) })
+		if (what === 'text') return send(res, 200, boardAsText(snapshot(board, who), who.host))
+		if (what === 'stream' || what === 'wait') crowd(board, who)
+		if (what === 'stream') return stream(req, res, board.id, { type: 'hello', version: VERSION, ...snapshot(board, who) }, who)
 		if (what === 'wait') {
-			if (!who.human) actor()
+			if (!who.human && who.role !== 'view') actor()
 			return wait(req, res, url, board, who)
 		}
 		if (what === 'cards' && id && !sub) return send(res, 200, getItem(board, id, 'card', 'Karte'))
@@ -793,9 +1282,16 @@ async function boardApi(req, res, url, board, parts) {
 		throw new Fail(404, 'Diese Adresse gibt es nicht')
 	}
 
-	if (m === 'POST' && what === 'images') {
+	if (!['POST', 'PATCH', 'DELETE'].includes(m)) throw new Fail(405, 'Das geht hier nicht')
+	if (who.role) throttle(who.share)
+	const upload = m === 'POST' && what === 'images'
+	const plain = m === 'POST' && what === 'cards' && !id && /^text\/markdown/.test(req.headers['content-type'] || '')
+	const data = m === 'DELETE' ? Buffer.alloc(0) : await body(req, upload ? 12 * 1024 * 1024 : plain ? 100000 : 1536 * 1024)
+	again()
+
+	if (upload) {
 		const p = Object.fromEntries(url.searchParams)
-		const file = saveImage(board, await body(req, 12 * 1024 * 1024))
+		const file = saveImage(board, data, who)
 		actor()
 		const at = p.x !== undefined ? { x: Number(p.x), y: Number(p.y) } : {}
 		const card = addCard(board, who, { kind: 'image', title: p.title, text: p.text, section: p.section, id: p.id, ...(p.wide ? { wide: p.wide !== 'false' } : {}), ...at }, file)
@@ -803,15 +1299,20 @@ async function boardApi(req, res, url, board, parts) {
 	}
 
 	// Markdown direkt als Karte: spart dem Agent das JSON-Escaping.
-	if (m === 'POST' && what === 'cards' && !id && /^text\/markdown/.test(req.headers['content-type'] || '')) {
+	if (plain) {
 		const p = Object.fromEntries(url.searchParams)
-		const text = (await body(req, 100000)).toString('utf8')
+		const text = data.toString('utf8')
 		actor()
 		const card = addCard(board, who, { kind: p.kind === 'note' ? 'note' : p.kind === 'question' ? 'question' : 'text', title: p.title, section: p.section, id: p.id, text })
 		return send(res, 201, { ok: true, id: card.id, seq: q.maxSeq.get(board.id).seq })
 	}
 
-	const input = m === 'DELETE' ? {} : await jsonBody(req)
+	// Laut denken, Nachrichten und Abmelden gehen auch als reiner Text. Gedanken stecken voller Anführungszeichen,
+	// Apostrophe und Zeilenumbrüche, an denen JSON in einem Shell-Befehl zerbricht.
+	const prose = m === 'POST' && !id && ['think', 'say', 'done'].includes(what)
+	const raw = data.toString('utf8')
+	const input = prose && (/^text\//.test(req.headers['content-type'] || '') || !/^\s*\{/.test(raw)) ? { text: raw.trim(), card: url.searchParams.get('card') || undefined } : parseJson(data)
+	if (what === 'shares' && !sub) return sharesApi(req, res, board, who, id, input)
 	const ok = (extra = {}, status = 200) => send(res, status, { ok: true, ...extra, seq: q.maxSeq.get(board.id).seq })
 
 	if (m === 'PATCH' && !what) {
@@ -834,20 +1335,23 @@ async function boardApi(req, res, url, board, parts) {
 		ownerOnly(who)
 		board.key = newKey()
 		saveBoard(board)
+		cut(board, w => !w.owner && !w.role)
 		return ok({ link: linkOf(board) })
 	}
 
 	actor()
 
 	if (m === 'POST' && what === 'think') {
-		const text = str(input.text, 'text', 600, true)
+		// Zu lange Gedanken werden gekürzt statt abgelehnt: Ein Fehler hier bringt manche Agents ganz aus dem Tritt.
+		const full = [...str(input.text, 'text', 100000, true).replace(/\s+/g, ' ')]
+		const text = full.length > THINK ? `${full.slice(0, THINK - 1).join('').trimEnd()}…` : full.join('')
 		const card = input.card ? getItem(board, input.card, 'card', 'Karte').id : undefined
 		record(board, who, { type: 'think', text, ...(card ? { card } : {}) })
-		return ok()
+		return ok(full.length > THINK ? { hint: `Auf ${THINK} Zeichen gekürzt. /think ist ein kurzer Satz an deinem Stift. Längere Überlegungen leg als Karte aufs Brett (kind "text").` } : {})
 	}
 	if (m === 'POST' && what === 'say') {
 		record(board, who, { type: 'say', text: str(input.text, 'text', 4000, true) })
-		return ok(who.human || openOf(cardsOf(board), who.name).length ? {} : { hint: `War das dein Abschluss? Dann melde dich mit POST /done ab, sonst weiß ${OWNER} nicht, dass du fertig bist.` })
+		return ok(who.human || openOf(cardsOf(board), who.name).length ? {} : { hint: `War das dein Abschluss? Dann melde dich mit POST /done ab, sonst weiß ${who.host} nicht, dass du fertig bist.` })
 	}
 	if (m === 'POST' && what === 'done') {
 		if (who.human) throw new Fail(403, 'Abmelden können sich nur Agents')
@@ -863,10 +1367,16 @@ async function boardApi(req, res, url, board, parts) {
 	}
 	if (m === 'POST' && what === 'restore') {
 		if (!who.human) throw new Fail(403, 'Wiederherstellen geht nur im Browser')
-		const changed = []
+		const changed = [], there = id => id && q.item.get(board.id, id)?.deleted === 0
 		for (const r of list(input.ids, 'ids', 1000)) {
 			const row = q.item.get(board.id, String(r))
-			if (row?.deleted) changed.push(storeItem(board, parseItem(row)))
+			if (!row?.deleted) continue
+			const { goneBy, ...item } = parseItem(row)
+			if (who.role && goneBy !== who.share) continue
+			// Was dazugehörte, kann inzwischen weg sein: Karten ziehen dann um, Pfeile ins Leere bleiben weg.
+			if (item.type === 'link' && !(there(item.from) && there(item.to))) continue
+			if (item.type === 'card' && item.section && !there(item.section)) item.section = findSection(board, who, 'Ideen', changed).id
+			changed.push(storeItem(board, item))
 		}
 		if (changed.length) record(board, who, { type: 'restore', title: labelOf(changed[0]) }, changed)
 		return ok()
@@ -876,11 +1386,15 @@ async function boardApi(req, res, url, board, parts) {
 		if (m === 'POST' && !id) {
 			const many = Array.isArray(input)
 			const raw = many ? list(input, 'cards', 40) : [input]
-			const made = []
+			const made = [], pictures = new Map()
+			// Erst alle Bilder holen, denn das dauert. Danach geht es ohne Warten weiter.
+			for (const one of raw) if ((ALIAS[one?.kind] || one?.kind) === 'image') pictures.set(one, await pictureOf(one).catch(e => e))
+			if (pictures.size) again()
 			for (const one of raw) {
 				try {
-					const picture = (ALIAS[one?.kind] || one?.kind) === 'image'
-					made.push(addCard(board, who, one, picture ? await imageOf(board, one) : {}).id)
+					const picture = pictures.get(one)
+					if (picture instanceof Error) throw picture
+					made.push(addCard(board, who, one, picture ? { ...saveImage(board, picture.data, who), ...picture.more } : {}).id)
 				} catch (e) {
 					if (many && made.length) throw new Fail(e.status || 500, `Karte ${made.length + 1}: ${e.message}. Schon angelegt: ${made.join(', ')}`)
 					throw e
@@ -896,7 +1410,7 @@ async function boardApi(req, res, url, board, parts) {
 			if (sub === 'comments') {
 				const text = str(input.text, 'text', 4000, true)
 				card.comments.push({ by: who.name, ts: Date.now(), text })
-				if (card.kind === 'question' && who.human) card.answered = true
+				if (card.kind === 'question' && who.human && !who.role) card.answered = true
 				Object.assign(event, { type: 'comment', text })
 			} else if (sub === 'vote') {
 				const v = Number(input.value)
@@ -907,7 +1421,7 @@ async function boardApi(req, res, url, board, parts) {
 			} else if (sub === 'decide') {
 				ownerOnly(who)
 				if (card.kind !== 'options') throw bad('Entscheiden geht nur bei Karten mit Optionen')
-				if (input.option !== null && !card.options[input.option]) throw bad('Diese Option gibt es nicht')
+				if (input.option !== null && !(Number.isInteger(input.option) && card.options[input.option])) throw bad('Diese Option gibt es nicht')
 				card.decided = input.option
 				Object.assign(event, { type: 'decide', option: input.option, text: input.option === null ? '' : card.options[input.option].title })
 			} else if (sub === 'broken') {
@@ -935,7 +1449,7 @@ async function boardApi(req, res, url, board, parts) {
 			let content = false
 			if (has(input, 'title')) content = (s.title = str(input.title, 'title', 120, true), true)
 			if (has(input, 'text')) content = (s.text = str(input.text, 'text', 1000), true)
-			if (has(input, 'x')) Object.assign(s, { x: input.x === null ? null : num(input.x, 'x'), y: input.x === null ? null : num(input.y, 'y') })
+			if (has(input, 'x')) Object.assign(s, { x: input.x === null ? null : place(input.x, 'x'), y: input.x === null ? null : place(input.y, 'y') })
 			storeItem(board, s)
 			if (content) record(board, who, { type: 'edit', card: id, title: s.title }, [s])
 			else silent(board, [s])
@@ -948,7 +1462,7 @@ async function boardApi(req, res, url, board, parts) {
 			const from = getItem(board, str(input.from, 'from', 40, true), 'card', 'Karte')
 			const to = getItem(board, str(input.to, 'to', 40, true), 'card', 'Karte')
 			if (from.id === to.id) throw bad('Eine Karte kann nicht auf sich selbst zeigen')
-			const l = insertItem(board, 'link', null, { from: from.id, to: to.id, label: str(input.label, 'label', 80), by: who.name })
+			const l = insertItem(board, 'link', null, { from: from.id, to: to.id, label: str(input.label, 'label', 80), by: who.name, share: who.share })
 			record(board, who, { type: 'link', card: from.id, to: to.id, title: `${labelOf(from)} → ${labelOf(to)}`, text: l.label }, [l])
 			return ok({ id: l.id }, 201)
 		}
@@ -965,45 +1479,74 @@ async function boardApi(req, res, url, board, parts) {
 }
 
 async function handle(req, res) {
-	const url = new URL(req.url, 'http://x')
-	const parts = url.pathname.split('/').filter(Boolean).map(decodeURIComponent)
+	let url, parts
+	try {
+		url = new URL(`http://x${req.url}`)
+		parts = url.pathname.split('/').filter(Boolean).map(decodeURIComponent)
+	} catch {
+		throw new Fail(400, 'Diese Adresse ist nicht lesbar')
+	}
 	res.setHeader('Referrer-Policy', 'no-referrer')
 	res.setHeader('X-Content-Type-Options', 'nosniff')
 	res.setHeader('X-Robots-Tag', 'noindex, nofollow')
+	// Das Brett braucht weder Kamera, Mikrofon noch Standort, also darf auch kein Entwurf danach fragen.
+	res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=(), usb=(), serial=(), bluetooth=()')
 	if (BASE.startsWith('https')) res.setHeader('Strict-Transport-Security', 'max-age=31536000')
 
 	const origin = req.headers.origin
-	if (origin && req.method !== 'GET' && new URL(origin).host !== req.headers.host) throw new Fail(403, 'Fremde Herkunft')
+	if (origin && req.method !== 'GET' && !(URL.canParse(origin) && new URL(origin).host === req.headers.host)) throw new Fail(403, 'Fremde Herkunft')
 
 	if (parts[0] === 'api') {
 		const [, what, id, ...rest] = parts
-		if (what === 'health') return send(res, 200, { ok: true })
-		if (what === 'login' && req.method === 'POST') return login(req, res, await jsonBody(req))
+		if (what === 'health') {
+			if (req.method !== 'GET' && req.method !== 'HEAD') throw new Fail(405, 'Nur GET')
+			return send(res, 200, { ok: true })
+		}
+		if (what === 'login' && req.method === 'POST') return login(req, res, await jsonBody(req, 4096))
 		if (what === 'logout' && req.method === 'POST') return send(res, 200, { ok: true }, { 'Set-Cookie': cookie('db_session', '', 0) })
+		if (what === 'register' && req.method === 'POST') return register(req, res, await jsonBody(req, 4096))
+		if (what === 'instance' && req.method === 'GET') return send(res, 200, { registration: registration() })
 		if (what === 'b' && id) return boardApi(req, res, url, loadBoard(id), rest)
 
+		// Agents mit dem Link für alle Bretter handeln für das Konto, dem der Schlüssel gehört.
 		const key = keyFrom(req, url)
-		const byKey = !!key && same(key, workspaceKey())
-		if (!byKey && !isOwner(req)) throw new Fail(401, 'Nicht angemeldet')
-		if (what === 'boards' && req.method === 'GET' && !id) return send(res, 200, { boards: q.boards.all().map(b => ({ ...summary(b), ...(byKey ? { link: linkOf(b) } : {}) })), ...(byKey ? {} : { link: `${BASE}/alle?k=${workspaceKey()}`, me: OWNER }) })
+		const byKey = key ? q.users.all().find(u => !u.blocked && same(key, u.key)) : null
+		const user = byKey || userOf(req)
+		if (!user) throw new Fail(401, key ? 'Der Schlüssel im Link stimmt nicht (mehr). Bitte um einen neuen Link.' : 'Nicht angemeldet')
+		const own = id => {
+			const b = loadBoard(id)
+			if (b.owner !== user.id) throw new Fail(404, 'Dieses Brett gibt es nicht (mehr)')
+			return b
+		}
+		if (what === 'boards' && req.method === 'GET' && !id) {
+			const boards = q.boards.all(user.id).map(b => ({ ...summary(b), ...(byKey ? { link: linkOf(b) } : {}) }))
+			if (byKey) return send(res, 200, { boards })
+			const shared = sharedWith(user).map(b => ({ ...summary(b), role: b.role, host: userOut(ownerOf(b)) }))
+			return send(res, 200, { boards, shared, link: workspaceLink(user), me: me(user) })
+		}
 		if (what === 'boards' && req.method === 'POST' && !id) {
-			const b = createBoard(await jsonBody(req))
+			const b = createBoard(await jsonBody(req), user)
 			return send(res, 201, { ok: true, id: b.id, link: linkOf(b) })
 		}
-		if (what === 'search' && req.method === 'GET') return send(res, 200, { hits: search(str(url.searchParams.get('q') || '', 'q', 200)) })
+		if (what === 'search' && req.method === 'GET') return send(res, 200, { hits: search(str(url.searchParams.get('q') || '', 'q', 200), user) })
 		if (what === 'boards' && req.method === 'POST' && rest[0] === 'copy') {
-			const b = copyBoard(loadBoard(id))
+			const b = copyBoard(own(id), user)
 			return send(res, 201, { ok: true, id: b.id, link: linkOf(b) })
 		}
 		if (byKey) throw new Fail(404, 'Diese Adresse gibt es nicht')
-		if (what === 'boards' && req.method === 'GET' && id === 'stream') return stream(req, res, '*', { type: 'hello', version: VERSION })
-		if (what === 'boards' && req.method === 'POST' && id === 'key') {
-			q.saveSetting.run('workspaceKey', newKey())
-			return send(res, 200, { ok: true, link: `${BASE}/alle?k=${workspaceKey()}` })
+		if (what === 'me') return meApi(req, res, user, id)
+		if (what === 'admin') return adminApi(req, res, user, id, rest[0])
+		if (what === 'users' && req.method === 'GET' && !id) {
+			const text = atless(str(url.searchParams.get('q') || '', 'q', 40))
+			if (!text) return send(res, 200, { users: [] })
+			const like = text.replace(/[!%_]/g, '!$&')
+			return send(res, 200, { users: q.findUsers.all(user.id, `${like}%`, `%${like}%`, `${like}%`).map(userOut) })
 		}
+		if (what === 'boards' && req.method === 'GET' && id === 'stream') return stream(req, res, '*', { type: 'hello', version: VERSION }, { user: user.id })
+		if (what === 'boards' && req.method === 'POST' && id === 'key') return meApi(req, res, user, 'key')
 		if (what === 'boards' && req.method === 'POST' && rest[0] === 'restore') {
 			const row = q.board.get(id)
-			if (!row) throw new Fail(404, 'Dieses Brett gibt es nicht')
+			if (!row || row.owner !== user.id) throw new Fail(404, 'Dieses Brett gibt es nicht')
 			saveBoard({ ...row, actors: JSON.parse(row.actors), deleted: 0 })
 			push('*', { type: 'boards' })
 			return send(res, 200, { ok: true })
@@ -1018,19 +1561,25 @@ async function handle(req, res) {
 		if (asPage) {
 			const row = q.board.get(parts[1])
 			const key = url.searchParams.get('k')
-			if (row && !row.deleted && key && (same(key, row.key) || same(key, workspaceKey()))) {
-				const headers = isOwner(req) ? {} : { 'Set-Cookie': cookie(`db_${row.id}`, boardCookie(row)) }
+			const x = row && !row.deleted && key && q.shares.all(row.id).find(x => same(key, x.key))
+			const mine = row && userOf(req)?.id === row.owner
+			if (x) return page(res, mine ? {} : { 'Set-Cookie': cookie(`db_${row.id}`, shareCookie(x)) }, `${BASE}/b/${row.id}?k=${encodeURIComponent(key)}&amp;format=md`)
+			if (row && !row.deleted && key && (same(key, row.key) || same(key, ownerOf(row).key))) {
+				const headers = mine ? {} : { 'Set-Cookie': cookie(`db_${row.id}`, boardCookie(row)) }
 				return page(res, headers, `${BASE}/b/${row.id}?k=${encodeURIComponent(key)}&amp;format=md`)
 			}
 			return page(res)
 		}
 		const board = loadBoard(parts[1])
 		const who = accessBoard(req, url, board)
-		return send(res, 200, agentGuide({ base: BASE, key: keyFrom(req, url) || board.key, owner: OWNER, state: snapshot(board, who) }))
+		if (who.role) q.seeShare.run(Date.now(), who.share)
+		return send(res, 200, agentGuide({ base: BASE, key: keyFrom(req, url) || who.key || board.key, role: who.role, owner: who.host, state: snapshot(board, who) }))
 	}
 	if (url.pathname === '/alle' && !wantsPage(req, url)) {
-		if (!same(keyFrom(req, url), workspaceKey())) throw new Fail(401, 'Der Schlüssel im Link stimmt nicht (mehr). Bitte um einen neuen Link.')
-		return send(res, 200, workspaceGuide({ base: BASE, key: workspaceKey(), owner: OWNER, boards: q.boards.all().map(b => ({ ...summary(b), link: linkOf(b) })) }))
+		const key = keyFrom(req, url)
+		const u = key && q.users.all().find(u => !u.blocked && same(key, u.key))
+		if (!u) throw new Fail(401, 'Der Schlüssel im Link stimmt nicht (mehr). Bitte um einen neuen Link.')
+		return send(res, 200, workspaceGuide({ base: BASE, key: u.key, owner: u.name, boards: q.boards.all(u.id).map(b => ({ ...summary(b), link: linkOf(b) })) }))
 	}
 	if (url.pathname === '/' || url.pathname === '/alle') return page(res)
 	const file = url.pathname !== '/index.html' && files.get(url.pathname)
@@ -1043,8 +1592,10 @@ async function handle(req, res) {
 const server = http.createServer((req, res) => {
 	handle(req, res).catch(e => {
 		if (!e.status) console.error(req.method, req.url.split('?')[0], e)
+		// Was Agents falsch schicken, steht im Log, damit man sieht, woran sie scheitern. Ohne Schlüssel und Inhalt.
+		else if ([400, 413].includes(e.status) && req.url.startsWith('/api/b/')) console.log(`${e.status} ${req.method} ${req.url.split('?')[0]} ${String(req.headers['x-agent'] || '').slice(0, 30)}: ${e.message.slice(0, 160)}`)
 		if (res.headersSent) return res.end()
-		send(res, e.status || 500, { error: e.status ? e.message : 'Interner Fehler' })
+		send(res, e.status || 500, { error: e.status ? e.message : 'Interner Fehler', ...(e.ended ? { ended: true } : {}) })
 	})
 })
 server.requestTimeout = 120000

@@ -43,7 +43,7 @@ export function markdown(text) {
 export async function api(path, method = 'GET', data) {
 	const res = await fetch(path, { method, headers: data ? { 'Content-Type': 'application/json' } : {}, body: data ? JSON.stringify(data) : undefined })
 	const out = await res.json().catch(() => ({ error: `Der Server antwortet nicht richtig (${res.status})` }))
-	if (!res.ok) throw Object.assign(new Error(out.error), { status: res.status })
+	if (!res.ok) throw Object.assign(new Error(out.error), { status: res.status, ended: out.ended })
 	return out
 }
 
@@ -73,7 +73,8 @@ let toastEl
 export function toast(text, action) {
 	toastEl?.remove()
 	const el = toastEl = h('div.toast', { role: 'status' }, text, action && h('button', { type: 'button', onclick: () => { el.remove(); action.run() } }, action.label))
-	document.body.append(el)
+	// Ein offenes Fenster liegt über allem, dann gehört die Meldung hinein.
+	;(document.querySelector('dialog[open]') || document.body).append(el)
 	setTimeout(() => el.remove(), action ? 8000 : 3500)
 }
 

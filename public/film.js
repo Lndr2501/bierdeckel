@@ -4,12 +4,12 @@ import { api, toast } from './util.js'
 // Weiter geht es erst, wenn die Kamera da ist, die Stimme ausgeredet hat und genug Zeit zum Lesen war.
 
 const get = (k, or) => localStorage.getItem(`film.${k}`) ?? or
-export const TEMPOS = [['ruhig', 'Ruhig', 1.4], ['normal', 'Normal', 1], ['flott', 'Flott', 0.65]]
+export const SPEED = { min: 0.5, max: 3, step: 0.1 }
 // Kürzester gültiger Ton: Einmal bei einem Klick abgespielt, darf die Seite später selbst sprechen.
 const SILENCE = 'data:audio/wav;base64,UklGRiYAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQIAAAAAAA=='
 const SCREEN = 84 // Zeichen, die gleichzeitig als Untertitel stehen
 
-// host: show(Szene, Tempo) fliegt hin und nennt die Dauer, settle(Szene, ms) läuft während der Szene,
+// host: show(Szene) fliegt hin und nennt die Dauer, settle(Szene, ms) läuft während der Szene,
 // reading(Szene) sagt, wie viele Sekunden man zum Lesen braucht, busy() ist wahr, solange die Person selbst etwas tut.
 export function createFilm({ url, host, captionEl }) {
 	const audio = new Audio()
@@ -18,7 +18,7 @@ export function createFilm({ url, host, captionEl }) {
 	let paused = false, skip = false, talk = null, lock = null, warned = false, unlocked = false
 
 	const soundOn = () => voices.length > 0 && get('sound', '1') === '1'
-	const tempo = () => TEMPOS.find(t => t[0] === get('tempo', 'normal'))?.[2] || 1
+	const speed = () => Math.min(SPEED.max, Math.max(SPEED.min, Number(get('speed', 1)) || 1))
 	const voice = () => voices.some(v => v.id === get('voice')) ? get('voice') : voices[0]?.id
 	// Der erste Agent bekommt die gewählte Stimme, jeder weitere die nächste aus der Liste.
 	const voiceFor = i => voices[(voices.findIndex(v => v.id === voice()) + Math.max(0, i)) % voices.length]?.id
@@ -90,13 +90,14 @@ export function createFilm({ url, host, captionEl }) {
 	const still = () => paused || host.busy()
 	const tick = () => new Promise(r => setTimeout(r, 60))
 	// Wartet, bis done() stimmt oder die Zeit um ist. Pause hält die Uhr und die Stimme an.
-	async function hold(id, ms, done = () => false) {
+	// rate: Beim Lesen läuft die Uhr so schnell, wie der Regler steht, auch wenn er mittendrin bewegt wird.
+	async function hold(id, ms, done = () => false, rate = () => 1) {
 		let left = ms, last = performance.now()
 		while (run === id && !skip && left > 0 && !done()) {
 			await tick()
 			const now = performance.now()
 			if (still()) { if (talk && !audio.paused) audio.pause() } else {
-				left -= now - last
+				left -= (now - last) * rate()
 				if (talk) talk.at += (now - last) / 1000
 				if (talk?.silent && talk.at > talk.seconds) talk.live = false
 				if (talk?.live && !talk.silent && audio.paused && !audio.ended) audio.play().catch(() => {})
@@ -114,16 +115,15 @@ export function createFilm({ url, host, captionEl }) {
 			const x = list[++at]
 			skip = false
 			if (!host.exists(x)) continue
-			const pace = tempo() * (mode === 'live' && !host.voiced() ? 0.7 : 1)
 			let sound
 			load(x).then(s => { sound = s })
 			for (const next of list.slice(at + 1, at + 3)) load(next)
-			const fly = host.show(x, tempo()) || 0
+			const fly = host.show(x) || 0
 			host.changed()
-			const read = host.reading(x) * 1000 * pace
+			const read = host.reading(x) * 1000 * (mode === 'live' && !host.voiced() ? 0.7 : 1)
 			if (!await hold(id, fly * 0.75)) { hush(); continue }
 			if (!await hold(id, 12000, () => sound !== undefined)) { hush(); if (skip || run !== id) continue }
-			host.settle(x, sound ? Math.max(sound.seconds * 1000, 4000) : read)
+			host.settle(x, sound ? Math.max(sound.seconds * 1000, 4000) : read / speed())
 			if (sound) {
 				const t0 = performance.now()
 				await say(sound)
@@ -131,8 +131,8 @@ export function createFilm({ url, host, captionEl }) {
 				const spoken = performance.now() - t0
 				if (run === id && !skip) captionEl.textContent = ''
 				talk = null
-				await hold(id, Math.max(1300 * pace, Math.min(read * 0.6, 9000) - spoken))
-			} else await hold(id, read)
+				await hold(id, Math.max(1300, Math.min(read * 0.6, 9000) - spoken), undefined, speed)
+			} else await hold(id, read, undefined, speed)
 			if (run === id) hush()
 		}
 		looping = false
@@ -187,7 +187,7 @@ export function createFilm({ url, host, captionEl }) {
 	}
 
 	return {
-		play, add, stop, unlock, tempo, soundOn, voice,
+		play, add, stop, unlock, speed, soundOn, voice,
 		set voices(v) { voices = v || [] },
 		get voices() { return voices },
 		get mode() { return mode },
@@ -203,7 +203,7 @@ export function createFilm({ url, host, captionEl }) {
 		},
 		set(k, v) {
 			localStorage.setItem(`film.${k}`, v)
-			if (k !== 'tempo') loaded.clear()
+			if (k !== 'speed') loaded.clear()
 			if (k === 'sound' && v === '0') { if (talk) talk.live = false; audio.pause(); captionEl.textContent = '' }
 			else if (k === 'sound') unlock()
 			host.changed()

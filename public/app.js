@@ -4,9 +4,15 @@ import { openSearch, onSearchKey } from './search.js'
 const app = document.getElementById('app')
 const match = location.pathname.match(/^\/b\/([a-f0-9]+)$/)
 
+const params = new URLSearchParams(location.search)
+const hadKey = params.has('k')
+// Einladung zum Registrieren: ?einladung=SCHLÜSSEL
+let invited = params.get('einladung')
 // Schlüssel sofort aus der Adresszeile nehmen; der Zugang steckt jetzt im Cookie.
-if (new URLSearchParams(location.search).has('k')) history.replaceState(null, '', location.pathname)
+if (hadKey || invited !== null) history.replaceState(null, '', location.pathname)
 
+const lonely = (title, text, action) => h('main.lonely', {}, h('h1', {}, title), h('p', {}, text), action)
+const home = () => h('a.btn', { href: '/' }, 'Zu allen Brettern')
 start()
 
 async function start() {
@@ -15,53 +21,107 @@ async function start() {
 			await api(`/api/b/${match[1]}`)
 			const { openBoard } = await import('./board.js')
 			openBoard(match[1], app)
+		} else if (invited !== null) {
+			const code = invited
+			invited = null
+			register(code)
 		} else await overview()
 	} catch (e) {
-		if (e.status === 401) login()
-		else app.replaceChildren(h('main.lonely', {}, h('h1', {}, e.status === 404 ? 'Dieses Brett gibt es nicht mehr' : 'Der Bierdeckel ist nicht erreichbar'), h('p', {}, e.message), h('a.btn', { href: '/' }, 'Zu allen Brettern')))
+		if (e.status === 401 && match && (e.ended || hadKey)) app.replaceChildren(lonely('Dieser Link gilt nicht mehr', e.ended ? e.message : 'Bitte um einen neuen Link.', h('button.text-btn', { type: 'button', onclick: login }, 'Ich habe ein Konto')))
+		else if (e.status === 401) login()
+		else if (e.status === 403 && match) app.replaceChildren(lonely('Kein Zugang', e.message, home()))
+		else app.replaceChildren(lonely(e.status === 404 ? 'Dieses Brett gibt es nicht mehr' : 'Der Bierdeckel ist nicht erreichbar', e.message, home()))
 	}
 }
 
-function login() {
-	const field = h('input', { type: 'password', id: 'pw', name: 'password', autocomplete: 'current-password', required: true, autofocus: true })
+// Der @Name wird klein geschrieben, wie ihn auch der Server speichert.
+const handleInput = (id, more = {}) => h('input', { id, required: true, maxlength: 25, autocomplete: 'username', autocapitalize: 'none', autocorrect: 'off', spellcheck: false, placeholder: '@name', ...more })
+const atless = v => v.trim().replace(/^@/, '').toLowerCase()
+
+function entry(title, fields, button, onsubmit, below) {
 	const note = h('p.error', { role: 'alert' })
 	const form = h('form.login', {
 		onsubmit: async e => {
 			e.preventDefault()
 			try {
-				await api('/api/login', 'POST', { password: field.value })
-				app.replaceChildren()
-				start()
+				await onsubmit()
 			} catch (err) {
-				note.textContent = err.message
-				field.select()
+				note.textContent = err instanceof TypeError ? 'Keine Verbindung zum Server' : err.message
 			}
 		},
-	}, h('img', { src: '/icon.svg', width: 48, height: 48, alt: '' }), h('h1', {}, 'Bierdeckel'), h('label', { for: 'pw' }, 'Passwort'), field, note, h('button.btn.primary', {}, 'Anmelden'))
+	}, h('img', { src: '/icon.svg', width: 48, height: 48, alt: '' }), h('h1', {}, title), fields, note, h('button.btn.primary', {}, button), below)
 	app.replaceChildren(h('main.lonely', {}, form))
-	field.focus()
+	form.querySelector('input')?.focus()
+}
+
+async function login() {
+	const inst = await api('/api/instance').catch(() => ({}))
+	const handle = handleInput('handle')
+	const field = h('input', { type: 'password', id: 'pw', name: 'password', autocomplete: 'current-password', required: true })
+	entry('Bierdeckel', [h('label', { for: 'handle' }, '@Name'), handle, h('label', { for: 'pw' }, 'Passwort'), field], 'Anmelden', async () => {
+		try {
+			await api('/api/login', 'POST', { handle: atless(handle.value), password: field.value })
+		} catch (e) {
+			field.select()
+			throw e
+		}
+		app.replaceChildren()
+		start()
+	}, h('button.text-btn', { type: 'button', onclick: () => register('') }, inst.registration === 'public' ? 'Neu hier? Konto anlegen' : 'Ich habe einen Registrierungsschlüssel'))
+}
+
+async function register(code) {
+	const inst = await api('/api/instance').catch(() => ({}))
+	const open = inst.registration === 'public'
+	const key = h('input.mono', { id: 'reg-key', value: code, required: true, autocomplete: 'off', spellcheck: false })
+	const handle = handleInput('reg-handle', { placeholder: '@maxmuster', autocomplete: 'off' })
+	const name = h('input', { id: 'reg-name', maxlength: 30, autocomplete: 'name', placeholder: 'Max Muster' })
+	const pw = h('input', { id: 'reg-pw', type: 'password', minlength: 8, maxlength: 200, required: true, autocomplete: 'new-password' })
+	entry('Konto anlegen', [
+		open ? null : [h('label', { for: 'reg-key' }, 'Registrierungsschlüssel'), key, h('p.hint', {}, 'Bekommst du von der Person, die diesen Bierdeckel betreibt.')],
+		h('label', { for: 'reg-handle' }, '@Name'), handle, h('p.hint', {}, 'Damit finden dich andere. 2 bis 24 Zeichen aus a bis z, 0 bis 9 und _. Bleibt fest.'),
+		h('label', { for: 'reg-name' }, 'Name'), name, h('p.hint', {}, 'So stehst du auf den Brettern. Darf leer bleiben.'),
+		h('label', { for: 'reg-pw' }, 'Passwort'), pw, h('p.hint', {}, 'Mindestens 8 Zeichen.'),
+	], 'Konto anlegen', async () => {
+		const out = await api('/api/register', 'POST', { invite: open ? '' : key.value.trim(), handle: atless(handle.value), name: name.value, password: pw.value })
+		app.replaceChildren()
+		await start()
+		toast(`Willkommen, @${out.user.handle}`)
+	}, h('button.text-btn', { type: 'button', onclick: login }, 'Ich habe schon ein Konto'))
+	// Steht der Schlüssel schon da, geht es mit dem Namen weiter.
+	if (code) handle.focus()
 }
 
 async function overview() {
 	let data = await api('/api/boards')
-	const grid = h('div.tiles')
+	const grid = h('div.tiles'), sharedGrid = h('div.tiles')
+	const sharedHead = h('h2.shelf', {}, 'Mit dir geteilt')
 	// Nur beim ersten Mal hereinschweben, danach still aktualisieren.
 	let first = true
-	const draw = () => { grid.replaceChildren(...data.boards.map(tile), data.boards.length ? '' : h('p.empty', {}, 'Noch kein Brett. Leg eins an und gib den Link deinem Agent.'))
-		grid.classList.toggle('few', data.boards.length < 3)
-		if (!first) for (const t of grid.children) t.style.animation = 'none'
+	const fill = (el, boards, shared) => {
+		el.replaceChildren(...boards.map((b, i) => tile(b, i, shared)))
+		el.classList.toggle('few', boards.length < 3)
+		if (!first) for (const t of el.children) t.style.animation = 'none'
+	}
+	const draw = () => {
+		fill(grid, data.boards, false)
+		if (!data.boards.length) grid.append(h('p.empty', {}, data.shared.length ? 'Noch kein eigenes Brett.' : 'Noch kein Brett. Leg eins an und gib den Link deinem Agent.'))
+		fill(sharedGrid, data.shared, true)
+		sharedHead.hidden = sharedGrid.hidden = !data.shared.length
 		first = false
 		states = stateLine()
 	}
 	// Zustände ändern sich auch ohne Ereignis, z. B. wenn ein Agent verstummt.
 	let states = ''
-	const stateLine = () => JSON.stringify(data.boards.map(b => b.agents.map(a => stateOf(a, a.asks)).filter(x => isHere(x.key))))
+	const stateLine = () => JSON.stringify([...data.boards, ...data.shared].map(b => b.agents.map(a => stateOf(a, a.asks)).filter(x => isHere(x.key))))
 	setInterval(() => { if (stateLine() !== states) draw() }, 5000)
+	const who = h('span', {}, `@${data.me.handle}`)
 	app.replaceChildren(
 		h('header.top', {}, h('a.brand', { href: '/' }, h('img', { src: '/icon.svg', width: 28, height: 28, alt: '' }), 'Bierdeckel'), h('span.grow'), iconButton('search', 'Suchen (Strg K)', () => openSearch()), themeButton(),
-			h('button.btn', { type: 'button', onclick: () => workspaceLink(data) }, icon('link'), h('span', {}, 'Link für alle Bretter')),
+			data.me.admin ? iconButton('users', 'Verwaltung: Konten und Registrierung', () => adminPanel(data.me)) : null,
+			h('button.btn', { type: 'button', title: 'Dein Konto und der Link für alle Bretter', onclick: () => account(data, who) }, icon('user'), who),
 			h('button.btn.primary', { type: 'button', onclick: newBoard }, icon('plus'), h('span', {}, 'Neues Brett'))),
-		h('main.overview', {}, grid))
+		h('main.overview', {}, grid, sharedHead, sharedGrid))
 	draw()
 	onSearchKey(() => openSearch())
 
@@ -107,7 +167,7 @@ function miniCard(b, c) {
 	return el
 }
 
-function tile(b, i) {
+function tile(b, i, shared) {
 	const lanes = [0, 1, 2].map(l => b.map.filter(s => s.lane === l)).filter(l => l.length)
 	const here = b.agents.map(a => ({ ...a, state: stateOf(a, a.asks) })).filter(a => isHere(a.state.key))
 	return h('article.tile', { style: { '--i': i } },
@@ -115,11 +175,11 @@ function tile(b, i) {
 		h('div.mini', { 'aria-hidden': 'true', style: { '--lanes': Math.max(2, lanes.length) } }, lanes.length ? lanes.map(l => h('div.mini-lane', {}, l.map(s => h('div.mini-section', {}, s.cards.map(c => miniCard(b, c)))))) : h('span', {}, b.cards ? '' : 'Noch leer')),
 		h('div.tile-text', {},
 			h('h2', {}, b.title),
-			h('p.tile-meta', {}, b.cards === 1 ? '1 Karte' : `${b.cards} Karten`, ' · ', ago(b.updated)),
+			h('p.tile-meta', {}, shared ? `von @${b.host.handle} · ${ROLE_NAMES[b.role]} · ` : '', b.cards === 1 ? '1 Karte' : `${b.cards} Karten`, ' · ', ago(b.updated)),
 			h('div.tile-foot', {},
-				b.open ? h('span.asks', {}, b.open === 1 ? '1 Frage wartet auf dich' : `${b.open} Fragen warten auf dich`) : null,
+				b.open && !shared ? h('span.asks', {}, b.open === 1 ? '1 Frage wartet auf dich' : `${b.open} Fragen warten auf dich`) : null,
 				here.map(a => h('span.agent', { style: penStyle(a.color) }, mark(a.color, isBusy(a.state.key)), `${a.name} ${a.state.text}`)))),
-		h('div.tile-more', {}, iconButton('copy', `„${b.title}“ kopieren`, () => attempt(async () => {
+		shared ? null : h('div.tile-more', {}, iconButton('copy', `„${b.title}“ kopieren`, () => attempt(async () => {
 			await api(`/api/boards/${b.id}/copy`, 'POST')
 			toast(`„${b.title}“ kopiert`)
 		})), iconButton('trash-2', `„${b.title}“ löschen`, () => attempt(async () => {
@@ -144,16 +204,113 @@ function newBoard() {
 	title.focus()
 }
 
-function workspaceLink(data) {
-	const field = h('input.mono', { readonly: true, value: data.link, 'aria-label': 'Link', onfocus: e => e.target.select() })
-	dialog('Link für alle Bretter',
-		h('p', {}, 'Damit sieht ein Agent alle Bretter und kann selbst neue anlegen. Praktisch, wenn du ihm den Link nur einmal geben willst.'),
+const ROLE_NAMES = { view: 'Ansehen', talk: 'Mitreden', work: 'Mitarbeiten' }
+
+function account(data, who) {
+	const u = data.me
+	const name = h('input', { id: 'acc-name', value: u.name, maxlength: 30, required: true, autocomplete: 'name' })
+	const field = h('input.mono', { readonly: true, value: data.link, 'aria-label': 'Link für alle Bretter', onfocus: e => e.target.select() })
+	const current = h('input', { id: 'acc-current', type: 'password', required: true, autocomplete: 'current-password' })
+	const next = h('input', { id: 'acc-next', type: 'password', required: true, minlength: 8, maxlength: 200, autocomplete: 'new-password' })
+	const d = dialog(`@${u.handle}`,
+		h('form', {
+			onsubmit: e => {
+				e.preventDefault()
+				attempt(async () => {
+					const out = await api('/api/me', 'PATCH', { name: name.value })
+					data.me = { ...data.me, ...out.user }
+					name.value = out.user.name
+					toast('Name gespeichert')
+				})
+			},
+		}, h('label', { for: 'acc-name' }, 'Name'), h('p.hint', {}, 'So stehst du auf den Brettern. Alte Karten behalten den alten Namen.'),
+		h('div.copy-row', {}, name, h('button.btn', {}, 'Speichern'))),
+		h('h3', {}, 'Link für alle Bretter'),
+		h('p', {}, 'Damit sieht ein Agent alle deine Bretter und kann selbst neue anlegen. Geteilte Bretter sieht er nicht.'),
 		h('div.copy-row', {}, field, h('button.btn.primary', { type: 'button', onclick: async () => { await copy(field.value); toast('Link kopiert') } }, icon('copy'), 'Kopieren')),
-		h('footer', {}, h('button.btn', {
+		h('button.text-btn', {
 			type: 'button',
 			onclick: () => attempt(async () => {
-				data.link = field.value = (await api('/api/boards/key', 'POST')).link
+				data.link = field.value = (await api('/api/me/key', 'POST')).link
 				toast('Neuer Link. Der alte geht nicht mehr.')
 			}),
-		}, icon('refresh-cw'), 'Neuen Link erzeugen'), h('button.btn', { type: 'button', onclick: () => attempt(async () => { await api('/api/logout', 'POST'); location.reload() }) }, icon('log-out'), 'Abmelden')))
+		}, 'Neuen Link erzeugen, der alte gilt dann nicht mehr'),
+		h('h3', {}, 'Passwort ändern'),
+		h('form', {
+			onsubmit: e => {
+				e.preventDefault()
+				attempt(async () => {
+					await api('/api/me', 'PATCH', { current: current.value, password: next.value })
+					current.value = next.value = ''
+					toast('Passwort geändert. Andere Geräte sind jetzt abgemeldet.')
+				})
+			},
+		}, h('label', { for: 'acc-current' }, 'Bisheriges Passwort'), current, h('label', { for: 'acc-next' }, 'Neues Passwort'), h('p.hint', {}, 'Mindestens 8 Zeichen.'), next,
+		h('footer', {}, h('button.btn', {}, icon('key-round'), 'Passwort ändern'))),
+		h('footer.end', {}, h('button.btn', { type: 'button', onclick: () => attempt(async () => { await api('/api/logout', 'POST'); location.reload() }) }, icon('log-out'), 'Abmelden')))
+	d.classList.add('share', 'account')
+	d.addEventListener('close', () => { who.textContent = `@${data.me.handle}` })
+}
+
+const until = ts => new Date(ts).toLocaleDateString('de-DE', { day: 'numeric', month: 'short' })
+
+async function adminPanel(me) {
+	let a = await attempt(() => api('/api/admin'))
+	if (!a) return
+	const body = h('div')
+	const d = dialog('Verwaltung', body)
+	d.classList.add('share', 'account')
+	const note = h('input', { id: 'inv-note', maxlength: 60, autocomplete: 'off', placeholder: 'Für wen? Zum Beispiel: Max' })
+	const reload = async () => {
+		const next = await attempt(() => api('/api/admin'))
+		if (next) { a = next; draw() }
+	}
+	const mode = h('div.picks', { role: 'radiogroup', 'aria-label': 'Registrierung' }, [['private', 'Privat'], ['public', 'Öffentlich']].map(([v, label]) => h('label', {}, h('input', {
+		type: 'radio', name: 'registration', value: v, checked: a.registration === v,
+		onchange: () => attempt(async () => {
+			await api('/api/admin', 'PATCH', { registration: v })
+			toast(v === 'public' ? 'Jetzt kann sich jeder registrieren' : 'Registrieren geht jetzt nur mit Schlüssel')
+			reload()
+		}),
+	}), h('span', {}, label))))
+	const modeHint = h('p.hint')
+	const invites = h('ul.guests'), users = h('ul.guests')
+	function draw() {
+		modeHint.textContent = a.registration === 'public' ? 'Jeder mit der Adresse kann sich ein Konto anlegen.' : 'Neue Konten gehen nur mit einem Registrierungsschlüssel von dir.'
+		// Offene Schlüssel zuerst, von den benutzten nur die letzten.
+		const open = a.invites.filter(x => !x.used && !x.ended), done = a.invites.filter(x => x.used || x.ended).slice(0, 5)
+		invites.hidden = !open.length && !done.length
+		invites.replaceChildren(...[...open, ...done].map(x => h(`li${open.includes(x) ? '' : '.ended'}`, {},
+			h('div.guest-name', {}, h('b', {}, x.note || 'Ohne Notiz'), h('small', {}, x.used ? `benutzt von @${x.user ?? '?'} ${ago(x.used)}` : x.ended ? 'abgelaufen' : x.expires ? `gilt bis ${until(x.expires)}` : 'gilt unbegrenzt')),
+			open.includes(x) && iconButton('copy', 'Einladungslink kopieren', async () => { await copy(x.link); toast('Einladungslink kopiert') }),
+			open.includes(x) && iconButton('trash-2', 'Schlüssel löschen', () => attempt(async () => { await api(`/api/admin/invites/${encodeURIComponent(x.code)}`, 'DELETE'); toast('Schlüssel gelöscht') }).then(reload)))))
+		users.replaceChildren(...a.users.map(x => h(`li${x.blocked ? '.ended' : ''}`, {},
+			h('div.guest-name', {}, h('b', {}, `@${x.handle}`), h('small', {}, [x.name, x.admin ? 'Admin' : '', x.blocked ? 'gesperrt' : ''].filter(Boolean).join(' · '))),
+			x.id !== me.id && h('button.btn.small', {
+				type: 'button',
+				onclick: () => attempt(async () => {
+					await api(`/api/admin/users/${x.id}`, 'PATCH', { blocked: !x.blocked })
+					toast(x.blocked ? `@${x.handle} ist wieder frei` : `@${x.handle} ist gesperrt`)
+				}).then(reload),
+			}, x.blocked ? 'Entsperren' : 'Sperren'))))
+	}
+	body.append(
+		h('h3', {}, 'Registrierung'), mode, modeHint,
+		h('h3', {}, 'Registrierungsschlüssel'),
+		h('p', {}, 'Jeder Schlüssel gilt für ein Konto und 30 Tage. Du schickst der Person den Link.'),
+		h('form', {
+			onsubmit: e => {
+				e.preventDefault()
+				attempt(async () => {
+					const x = await api('/api/admin/invites', 'POST', { note: note.value })
+					await copy(x.link)
+					toast('Einladungslink kopiert')
+					note.value = ''
+					reload()
+				})
+			},
+		}, h('label', { for: 'inv-note' }, 'Notiz'), h('div.copy-row', {}, note, h('button.btn.primary', {}, icon('user-plus'), 'Erzeugen und kopieren'))),
+		invites,
+		h('h3', {}, 'Konten'), users)
+	draw()
 }

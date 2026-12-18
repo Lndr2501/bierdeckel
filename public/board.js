@@ -1,9 +1,11 @@
 import { h, icon, iconButton, markdown, api, ago, clock, attempt, copy, dialog, toast, penStyle, paintPen, mark, stateOf, isBusy, isHere, since, syncClock, onTheme, themeButton } from './util.js'
 import { createCamera } from './camera.js'
 import { createMinimap } from './minimap.js'
-import { createFilm, TEMPOS } from './film.js'
+import { createFilm, SPEED } from './film.js'
 import { openSearch, onSearchKey } from './search.js'
 import { KINDS, s as svgEl } from './kinds.js'
+import { emptyTable, looksLikeTable } from './table.js'
+import { readDelimited, tableFrom } from './sheet.js'
 
 const COL = 300, GAP = 16, PAD = 20, SECTION = COL * 2 + GAP + PAD * 2, GUTTER = 64, HEAD = 64
 const FAR = 0.5 // darunter zeigen Karten nur noch ihren Kern
@@ -11,7 +13,7 @@ const calm = matchMedia('(prefers-reduced-motion: reduce)')
 const small = matchMedia('(max-width: 760px)')
 const byOrder = (a, b) => a.order - b.order || a.ts - b.ts
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v))
-const VISUAL = ['diagram', 'mock', 'image', 'svg', 'mindmap', 'matrix', 'chart']
+const VISUAL = ['diagram', 'mock', 'image', 'svg', 'mindmap', 'matrix', 'chart', 'table']
 const isOpen = c => (c.kind === 'question' && !c.answered) || (c.kind === 'options' && c.decided == null)
 
 export function openBoard(boardId, app) {
@@ -22,9 +24,12 @@ export function openBoard(boardId, app) {
 	const pens = new Map() // Agent → Stift
 	let follow = localStorage.getItem('follow') !== '0'
 	let selected = null, hovered = null, editing = null, connecting = null, draft = null, drag = null
-	let ready = false, version = null, fitted = false, full = false, tour = null
+	let ready = false, version = null, fitted = false, full = false, tour = null, big = null
 	const isList = () => small.matches && !full
 	const penOf = name => penStyle(s.actors[name]?.color)
+	// Gäste mit eingeschränktem Link: view schaut zu, talk redet mit, work legt an und ändert Eigenes. Der Server prüft das noch einmal.
+	const can = what => !s.role || s.role === 'work' || (what === 'talk' && s.role === 'talk')
+	const ours = x => !s.role || (s.role === 'work' && x?.share === s.share)
 	const nameOf = name => name === s.me ? 'dir' : name
 
 	// ------------------------------------------------------------ Gerüst
@@ -42,33 +47,39 @@ export function openBoard(boardId, app) {
 	const emptyEl = h('div.start', { hidden: true })
 	const modeEl = h('div.mode', { hidden: true })
 	const dropEl = h('div.dropzone', { hidden: true }, h('p', {}, icon('image'), 'Bild hier ablegen'))
+	const guestEl = h('span.guest', { hidden: true })
 	const zoomEl = h('button.zoom', { type: 'button', title: 'Auf 100 % stellen', onclick: () => zoomTo(1) })
 	const followBtn = h('button.tool', { type: 'button', title: 'Zum Stift des Agents fliegen und ihm folgen', onclick: toggleFollow }, icon('locate-fixed'), h('span', {}, 'Mitlaufen'))
 	const picker = h('input', { type: 'file', accept: 'image/*', multiple: true, hidden: true, onchange: () => { addImages([...picker.files]); picker.value = '' } })
 	const tools = h('div.tools', { role: 'toolbar', 'aria-label': 'Werkzeuge' },
-		h('button.tool', { type: 'button', title: 'Notiz (N). Oder doppelt aufs Brett klicken.', onclick: () => startDraft() }, icon('sticky-note'), h('span', {}, 'Notiz')),
-		h('button.tool', { type: 'button', title: 'Bild hinzufügen. Einfügen und Reinziehen geht auch.', onclick: () => picker.click() }, icon('image'), h('span', {}, 'Bild')),
-		h('button.tool', { type: 'button', title: 'Neuer Bereich', onclick: newSection }, icon('square-dashed'), h('span', {}, 'Bereich')),
-		h('span.rule.canvas-only'),
-		h('div.canvas-only.zoomer', {}, iconButton('minus', 'Kleiner', () => zoomTo(camera.target.z / 1.3)), zoomEl, iconButton('plus', 'Größer', () => zoomTo(camera.target.z * 1.3)), iconButton('maximize', 'Alles zeigen (F)', () => fit(true)), iconButton('layout-grid', 'Aufräumen', tidy)),
+		h('button.tool.only-write', { type: 'button', title: 'Notiz (N). Oder doppelt aufs Brett klicken.', onclick: () => startDraft() }, icon('sticky-note'), h('span', {}, 'Notiz')),
+		h('button.tool.only-write', { type: 'button', title: 'Bild hinzufügen. Einfügen und Reinziehen geht auch.', onclick: () => picker.click() }, icon('image'), h('span', {}, 'Bild')),
+		h('button.tool.only-write', { type: 'button', title: 'Tabelle wie in Excel. Aus Excel kopierte Zellen kannst du auch einfach aufs Brett einfügen.', onclick: () => newTable() }, icon('sheet'), h('span', {}, 'Tabelle')),
+		h('button.tool.only-write', { type: 'button', title: 'Neuer Bereich', onclick: newSection }, icon('square-dashed'), h('span', {}, 'Bereich')),
+		h('span.rule.canvas-only.only-write'),
+		h('div.canvas-only.zoomer', {}, iconButton('minus', 'Kleiner', () => zoomTo(camera.target.z / 1.3)), zoomEl, iconButton('plus', 'Größer', () => zoomTo(camera.target.z * 1.3)), iconButton('maximize', 'Alles zeigen (F)', () => fit(true)), iconButton('layout-grid', 'Aufräumen', tidy, '.only-owner')),
 		h('span.rule.canvas-only'),
 		followBtn, iconButton('maximize-2', 'Vollbild (V)', () => setFull(true)), picker)
 	const feed = h('ol.feed')
 	const listenEl = h('p.listen')
 	const notifyBtn = h('button.notify.canvas-only', { type: 'button', onclick: toggleNotify })
 	const say = h('textarea', { rows: 1, placeholder: 'An alle Agents schreiben', 'aria-label': 'Nachricht an alle Agents', oninput: e => grow(e.target), onkeydown: e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendSay() } } })
-	const side = h('aside.side', { 'aria-label': 'Live-Verlauf' }, feed, h('div.say', {}, listenEl, notifyBtn, h('form', { onsubmit: e => { e.preventDefault(); sendSay() } }, say, iconButton('send', 'Senden', sendSay, '.solid'))))
+	const side = h('aside.side', { 'aria-label': 'Live-Verlauf' }, feed, h('div.say', {}, listenEl, notifyBtn, h('form.only-talk', { onsubmit: e => { e.preventDefault(); sendSay() } }, say, iconButton('send', 'Senden', sendSay, '.solid'))))
 	const tabs = h('nav.tabs', {}, ...[['board', 'Brett'], ['live', 'Live']].map(([id, label]) => h('button', { type: 'button', 'data-tab': id, onclick: () => showTab(id) }, label)))
 	const offline = h('div.offline', { hidden: true }, 'Verbindung weg, ich versuche es weiter')
 	const tourText = h('button.tour-text', { type: 'button', title: 'Ganzes Brett zeigen (F)', onclick: () => fit(true) })
 	const tourFollow = h('button.icon-btn', { type: 'button', title: 'Mitlaufen', 'aria-label': 'Mitlaufen', onclick: toggleFollow }, icon('locate-fixed'))
 	const playBtn = iconButton('play', 'Film abspielen (Z)', () => film.active ? film.toggle() : startFilm())
-	const soundBtn = iconButton('volume-2', 'Stimme und Tempo (T)', filmDialog)
+	const soundBtn = iconButton('volume-2', 'Stimme (T)', voiceDialog)
+	const speedOut = h('output', {})
+	// Nach dem Ziehen den Fokus abgeben, damit Leertaste und Pfeile wieder den Film steuern.
+	const speedIn = h('input', { type: 'range', ...SPEED, 'aria-label': 'Geschwindigkeit', oninput: e => setSpeed(+e.target.value), onpointerup: e => e.target.blur() })
+	const speedEl = h('label.speed', { title: 'Geschwindigkeit (+ und −), Doppelklick für normal', ondblclick: () => setSpeed(1) }, speedIn, speedOut)
 	const captionEl = h('p.caption', { 'aria-live': 'off' })
 	const chapterEl = h('div.chapter', { hidden: true })
 	const stageBar = h('div.stage-bar', { role: 'toolbar', 'aria-label': 'Vollbild' },
 		iconButton('chevron-left', 'Zurück (Pfeil links)', () => step(-1)), tourText, iconButton('chevron-right', 'Weiter (Pfeil rechts)', () => step(1)), h('span.rule'),
-		playBtn, tourFollow, soundBtn, iconButton('shrink', 'Vollbild beenden (Esc)', () => setFull(false)))
+		playBtn, tourFollow, speedEl, soundBtn, iconButton('shrink', 'Vollbild beenden (Esc)', () => setFull(false)))
 
 	const camera = createCamera({ world, viewport, calm, onMove: moved, limit })
 	const film = createFilm({ url, captionEl, host: {
@@ -83,7 +94,7 @@ export function openBoard(boardId, app) {
 	if (localStorage.getItem('side') === '0' || (innerWidth < 1180 && localStorage.getItem('side') !== '1')) document.body.classList.add('no-side')
 	app.replaceChildren(h('div.board', {}, viewport,
 		h('header.head', {},
-			h('div.pill', {}, h('a.icon-btn', { href: '/', title: 'Alle Bretter', 'aria-label': 'Alle Bretter' }, icon('arrow-left')), titleEl), agentsEl, h('span.grow'), waitingBtn,
+			h('div.pill', {}, h('a.icon-btn.only-account', { href: '/', title: 'Alle Bretter', 'aria-label': 'Alle Bretter' }, icon('arrow-left')), titleEl), agentsEl, h('span.grow'), waitingBtn,
 			h('div.pill', {},
 				iconButton('search', 'Suchen (Strg K)', find),
 				iconButton('list-checks', 'Stand: was ist offen, was ist entschieden (S)', standDialog),
@@ -91,7 +102,7 @@ export function openBoard(boardId, app) {
 				iconButton('panel-right', 'Verlauf ein- und ausblenden', () => {
 					localStorage.setItem('side', document.body.classList.toggle('no-side') ? '0' : '1')
 				}, '.canvas-only'),
-				h('button.btn.primary', { type: 'button', onclick: shareDialog }, icon('link'), h('span', {}, 'Link für Agent')))),
+				guestEl, h('button.btn.primary.only-write', { type: 'button', onclick: shareDialog }, icon('link'), h('span', {}, 'Teilen')))),
 		tabs, side, emptyEl, modeEl, minimap.el, tools, captionEl, chapterEl, stageBar, offline, dropEl))
 	showTab('board')
 	setFollow(follow)
@@ -139,16 +150,29 @@ export function openBoard(boardId, app) {
 
 	const live = new EventSource(url('/stream'))
 	live.onopen = () => { offline.hidden = true }
-	live.onerror = () => { offline.hidden = false }
+	live.onerror = () => {
+		offline.hidden = false
+		// Der Server hat abgelehnt und der Browser versucht es nicht weiter. Neu geladen zeigt die Seite, ob der Zugang weg ist.
+		if (live.readyState === 2) setTimeout(() => fetch(url('')).then(r => r.status < 500 ? location.reload() : live.onerror(), () => live.onerror()), 2000)
+	}
 	live.onmessage = e => {
 		const m = JSON.parse(e.data)
 		if (m.type === 'hello') {
 			if (version && version !== m.version && !editing && !draft) return location.reload()
+			if (ready && s.role !== m.role) return location.reload()
 			version = m.version
 			film.voices = m.voices
 			filmChanged()
 			syncClock(m.now)
-			Object.assign(s, { board: m.board, actors: m.actors, presence: m.presence, me: m.me, owner: m.owner, link: m.link, events: m.events })
+			Object.assign(s, { board: m.board, actors: m.actors, presence: m.presence, me: m.me, owner: m.owner, role: m.role, share: m.share, member: m.member, host: m.host, link: m.link, events: m.events })
+			document.body.classList.toggle('no-talk', !can('talk'))
+			document.body.classList.toggle('no-write', !can('write'))
+			document.body.classList.toggle('no-owner', !s.owner)
+			document.body.classList.toggle('no-account', !s.owner && !s.member)
+			guestEl.hidden = !s.role
+			drawNotify()
+			guestEl.textContent = { view: 'Nur ansehen', talk: 'Mitreden', work: 'Mitarbeiten' }[s.role] || ''
+			guestEl.title = s.role ? `Du bist als „${s.me}“ hier${m.expires ? `, bis ${new Date(m.expires).toLocaleString('de-DE', { dateStyle: 'medium', timeStyle: 'short' })}` : ''}` : ''
 			for (const [key, list] of [['sections', m.sections], ['cards', m.cards], ['links', m.links]]) {
 				const ids = new Set(list.map(i => i.id))
 				for (const id of s[key].keys()) if (!ids.has(id)) drop(id)
@@ -191,6 +215,7 @@ export function openBoard(boardId, app) {
 		const old = map.get(item.id)
 		if (old && old.rev >= item.rev) return
 		map.set(item.id, item)
+		if (big?.id === item.id) big.el.update?.(item)
 		if (item.type === 'link') return
 		let el = nodes.get(item.id)
 		const fresh = !el
@@ -256,16 +281,16 @@ export function openBoard(boardId, app) {
 	function drawSection(el, x) {
 		el.replaceChildren(
 			h('header', {}, h('h2', {}, x.title), h('div.section-tools', {},
-				iconButton('plus', `Notiz in „${x.title}“`, () => startDraft({ section: x.id })),
-				iconButton('pencil', 'Umbenennen', () => renameSection(x)),
-				iconButton('trash-2', 'Bereich löschen', () => remove('sections', x.id, `„${x.title}“ gelöscht`)))),
+				can('write') && iconButton('plus', `Notiz in „${x.title}“`, () => startDraft({ section: x.id })),
+				ours(x) && iconButton('pencil', 'Umbenennen', () => renameSection(x)),
+				ours(x) && iconButton('trash-2', 'Bereich löschen', () => remove('sections', x.id, `„${x.title}“ gelöscht`)))),
 			h('div.intro', {}, x.text && h('p', {}, x.text)))
 	}
 
 	// Was nur den Stand ändert (Entscheidung, Häkchen), zeichnet die Grafik nicht neu.
-	const mediaKey = c => JSON.stringify([c.kind, c.by, c.options, c.mermaid, c.chart, c.unit, c.data, c.labels, c.series, c.svg, c.stats, c.axes, c.items, c.root, c.html, c.height, c.file, c.wide, c.steps?.map(x => [x.text, x.when]), c.kind === 'chart' && c.title])
+	const mediaKey = c => JSON.stringify([c.kind, c.by, c.options, c.mermaid, c.chart, c.unit, c.data, c.labels, c.series, c.svg, c.stats, c.axes, c.items, c.root, c.html, c.height, c.file, c.wide, c.columns, c.rows, c.total, c.steps?.map(x => [x.text, x.when]), c.kind === 'chart' && c.title])
 	const ctxOf = () => ({
-		owner: s.owner, url, resize: schedule,
+		owner: s.owner, own: ours, url, resize: schedule, canWrite: can('write'), enlarge: c => enlarge(c),
 		name: n => nameOf(n),
 		post: (path, data) => attempt(async () => {
 			const out = await api(url(path), 'POST', data)
@@ -274,11 +299,11 @@ export function openBoard(boardId, app) {
 			return out
 		}),
 		patch: (id, data) => attempt(() => api(url(`/cards/${id}`), 'PATCH', data)),
-		broken: (c, text) => { if (c.brokenRev !== c.rev) api(url(`/cards/${c.id}/broken`), 'POST', { text }).catch(() => {}) },
+		broken: (c, text) => { if (!s.role && c.brokenRev !== c.rev) api(url(`/cards/${c.id}/broken`), 'POST', { text }).catch(() => {}) },
 	})
 
 	// Was von weit weg zu lesen ist: groß gesetzter Titel und der Anfang des Textes.
-	const plain = t => (t || '').replace(/```[\s\S]*?```/g, ' ').replace(/^\s*\|?[\s:|-]+\|?\s*$/gm, '').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/^\s*[-*]\s+/gm, '').replace(/[*_`>#|]+/g, ' ').replace(/[ \t]+/g, ' ').replace(/\n\s*\n+/g, '\n').trim().slice(0, 500)
+	const plain = t => (t || '').slice(0, 4000).replace(/```[\s\S]*?```/g, ' ').replace(/^[ \t:|-]+$/gm, '').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/^\s*[-*]\s+/gm, '').replace(/[*_`>#|]+/g, ' ').replace(/[ \t]+/g, ' ').replace(/\n\s*\n+/g, '\n').trim().slice(0, 500)
 	function gist(c) {
 		const title = c.title || plain(c.text).slice(0, 120)
 		return h('div.gist', { 'aria-hidden': 'true' }, h('p', {}, title),
@@ -298,7 +323,11 @@ export function openBoard(boardId, app) {
 		const key = mediaKey(c)
 		if (el.mediaKey !== key || !el.media) {
 			el.mediaKey = key
-			el.media = KINDS[c.kind]?.(c, ctxOf()) || null
+			// Eine Karte, die sich nicht zeichnen lässt, darf nicht das ganze Brett mitreißen.
+			try { el.media = KINDS[c.kind]?.(c, ctxOf()) || null } catch (e) {
+				console.error(c.id, e)
+				el.media = h('p.error', {}, 'Diese Karte lässt sich nicht zeichnen.')
+			}
 		}
 		el.media?.update?.(c)
 		const votes = Object.entries(c.votes)
@@ -308,21 +337,21 @@ export function openBoard(boardId, app) {
 		el.reply ||= replyForm(c)
 		const parts = [
 			c.kind === 'image' && el.media,
-			h('div.by', {}, mark(s.actors[c.by]?.color), h('b', {}, c.by === s.me ? 'Du' : c.by), h('time', { title: new Date(c.ts).toLocaleString('de-DE') }, clock(c.ts)), isOpen(c) && h('span.needs', {}, 'wartet auf dich')),
+			h('div.by', {}, mark(s.actors[c.by]?.color), h('b', {}, c.by === s.me ? 'Du' : c.by), h('time', { title: new Date(c.ts).toLocaleString('de-DE') }, clock(c.ts)), isOpen(c) && h('span.needs', {}, s.role ? `wartet auf ${s.host}` : 'wartet auf dich')),
 			c.title && h('h3', { 'data-write': true }, c.title),
 			c.text && markdown(c.text),
 			c.kind !== 'image' && el.media,
 			votes.length > 0 && h('div.votes', {}, [[1, 'thumbs-up', 'Dafür'], [-1, 'thumbs-down', 'Dagegen']].map(([v, i, l]) => tally(v).length ? h(`span${mine === v ? '.mine' : ''}`, { title: `${l}: ${tally(v).join(', ')}` }, icon(i), tally(v).map(n => n === s.me ? 'du' : n).join(', ')) : null)),
 			c.comments.length > 0 && h('ul.comments', {}, c.comments.map(k => h('li', { style: penOf(k.by) }, mark(s.actors[k.by]?.color), h('div', {}, h('b', {}, k.by === s.me ? 'Du' : k.by), markdown(k.text))))),
-			el.reply,
+			can('talk') && el.reply,
 			h('div.card-tools', { role: 'toolbar', 'aria-label': 'Karte' },
-				iconButton('message-circle', 'Antworten', () => { select(c.id); el.querySelector('.reply textarea')?.focus({ preventScroll: !isList() }) }),
-				iconButton('thumbs-up', 'Dafür', () => vote(1), mine === 1 ? '.on' : ''),
-				iconButton('thumbs-down', 'Dagegen', () => vote(-1), mine === -1 ? '.on' : ''),
-				iconButton('spline', 'Pfeil ziehen', () => startConnect(c.id), '.canvas-only'),
-				VISUAL.includes(c.kind) && iconButton('expand', 'Groß zeigen', () => enlarge(c)),
-				iconButton('pencil', 'Bearbeiten', () => edit(c.id)),
-				iconButton('trash-2', 'Löschen', () => remove('cards', c.id, 'Karte gelöscht'))),
+				can('talk') && iconButton('message-circle', 'Antworten', () => { select(c.id); el.querySelector('.reply textarea')?.focus({ preventScroll: !isList() }) }),
+				can('talk') && iconButton('thumbs-up', 'Dafür', () => vote(1), mine === 1 ? '.on' : ''),
+				can('talk') && iconButton('thumbs-down', 'Dagegen', () => vote(-1), mine === -1 ? '.on' : ''),
+				can('write') && iconButton('spline', 'Pfeil ziehen', () => startConnect(c.id), '.canvas-only'),
+				VISUAL.includes(c.kind) && (c.kind === 'table' ? iconButton('sheet', ours(c) ? 'Tabelle bearbeiten' : 'Tabelle groß zeigen', () => enlarge(c)) : iconButton('expand', 'Groß zeigen', () => enlarge(c))),
+				ours(c) && iconButton('pencil', 'Bearbeiten', () => edit(c.id)),
+				ours(c) && iconButton('trash-2', 'Löschen', () => remove('cards', c.id, 'Karte gelöscht'))),
 			!el.classList.contains('visual') && gist(c),
 		].filter(Boolean)
 		// Nur Geändertes tauschen: Umhängen würde Entwürfe (iframes) neu laden und das Antwortfeld leeren.
@@ -336,7 +365,7 @@ export function openBoard(boardId, app) {
 			const text = t.value.trim()
 			const was = isOpen(c)
 			await api(url(`/cards/${c.id}/comments`), 'POST', { text })
-			if (was) offerNext(c.id)
+			if (was && !s.role) offerNext(c.id)
 			t.value = ''
 			grow(t)
 		})
@@ -346,12 +375,41 @@ export function openBoard(boardId, app) {
 	onTheme(() => { for (const el of nodes.values()) el.media?.theme?.() })
 
 	function enlarge(c) {
-		const el = KINDS[c.kind](c, { ...ctxOf(), resize() {}, broken() {} })
+		c = s.cards.get(c.id) || c
+		const el = KINDS[c.kind](c, { ...ctxOf(), resize() {}, broken() {}, large: true })
 		if (c.kind === 'mock') el.style.height = '100%'
 		const box = h(`div.large.large-${c.kind}`, { style: penOf(c.by) }, el)
 		const d = dialog(c.title || 'Bild', box)
 		d.classList.add('big')
 		el.play?.()
+		// Tabellen bleiben live: Was andere ändern, kommt hier an.
+		big = { id: c.id, el }
+		d.addEventListener('close', () => { if (big?.el === el) big = null })
+	}
+
+	// Neue Tabelle: leer zum Ausfüllen, aus der Zwischenablage oder aus einer CSV-Datei.
+	function newTable(data = emptyTable(), at = null) {
+		if (!can('write')) return
+		return attempt(async () => {
+			const where = at ? (sectionAt(at) ? { section: sectionAt(at) } : { x: Math.round(at.x), y: Math.round(at.y) }) : centreSpot()
+			const { id } = await api(url('/cards'), 'POST', { ...data, ...where })
+			for (let i = 0; i < 40 && !s.cards.has(id); i++) await new Promise(r => setTimeout(r, 50))
+			show(id)
+			if (s.cards.has(id)) enlarge(s.cards.get(id))
+		})
+	}
+	function centreSpot() {
+		const first = [...s.sections.values()].sort(byOrder)
+		if (isList()) return first.length ? { section: first.at(-1).id } : {}
+		const b = viewport.getBoundingClientRect(), [x, y] = centre()
+		const p = toWorld({ clientX: b.left + x, clientY: b.top + y })
+		const section = sectionAt(p)
+		return section ? { section } : { x: Math.round(p.x - 300), y: Math.round(p.y - 160) }
+	}
+	function tableOf(text, title) {
+		const grid = readDelimited(text)
+		if (grid.length < 2) return null
+		return { kind: 'table', title, ...tableFrom(grid) }
 	}
 
 	// ------------------------------------------------------------ Anordnung
@@ -556,6 +614,7 @@ export function openBoard(boardId, app) {
 	}
 
 	function arrowDialog(l) {
+		if (!ours(l)) return
 		const input = h('input', { id: 'arrow-label', value: l.label, maxlength: 80, autocomplete: 'off' })
 		const d = dialog('Pfeil', h('form', { onsubmit: e => { e.preventDefault(); attempt(async () => { await api(url(`/links/${l.id}`), 'PATCH', { label: input.value }); d.close() }) } },
 			h('label', { for: 'arrow-label' }, 'Beschriftung'), input,
@@ -566,7 +625,10 @@ export function openBoard(boardId, app) {
 	// ------------------------------------------------------------ Stifte der Agents
 
 	const openOf = name => order().filter(c => c.by === name && isOpen(c))
-	const stateNow = name => stateOf(s.presence[name], openOf(name).length)
+	const stateNow = name => {
+		const now = stateOf(s.presence[name], openOf(name).length)
+		return s.role ? { ...now, text: now.text.replace('deine', 'eine') } : now
+	}
 
 	// Wo der Stift steht: beim Warten an der offenen Frage, sonst an der letzten Karte. Dort bleibt er auch, wenn nichts passiert.
 	function penSpot(name) {
@@ -923,8 +985,8 @@ export function openBoard(boardId, app) {
 		film.play([{ kind: 'intro', ask: { intro: 1 }, speaker: 0, rev: s.board.title }, ...scenes, { kind: 'end' }], from)
 		wake()
 	}
-	function showScene(x, tempo) {
-		const slow = { pace: tempo }
+	function showScene(x) {
+		const slow = { speed: film.speed() }
 		clearTimeout(chapterEl.timer)
 		chapterEl.hidden = !x.chapter
 		if (x.chapter) {
@@ -940,24 +1002,27 @@ export function openBoard(boardId, app) {
 		const r = rects.get(x.id)
 		if (!r || !full || x.kind === 'thought') return
 		const f = free(), v = camera.target, over = r.h * v.z - f.h
-		if (over > 24) camera.flyTo({ ...v, y: f.y + f.h - 8 - (r.y + r.h) * v.z }, false, { ms: clamp(ms * 0.85, 2500, 24000) })
+		if (over > 24) camera.flyTo({ ...v, y: f.y + f.h - 8 - (r.y + r.h) * v.z }, false, { ms: clamp(ms * 0.85, 1200, 24000) })
 	}
-	// Sekunden, um eine Szene in Ruhe anzusehen: rund 190 Wörter in der Minute, Grafiken brauchen extra Zeit.
+	// Sekunden, um eine Szene in Ruhe anzusehen: rund 240 Wörter in der Minute, Grafiken brauchen extra Zeit.
 	function reading(x) {
-		if (x.kind === 'intro') return 3.5
+		if (x.kind === 'intro') return 2.5
 		if (x.kind === 'end') return 2.5
 		if (x.kind === 'thought') return clamp(1.5 + x.text.split(/\s+/).length / 3, 2.5, 8)
 		const c = s.cards.get(x.id), el = nodes.get(x.id)
 		if (!c || !el) return 0
 		const count = e => e?.textContent.trim().split(/\s+/).length || 0
 		const n = count(el) - count(el.querySelector('.gist'))
-		return clamp(2 + n / 3.2 + (c.kind === 'mock' ? 6 : VISUAL.includes(c.kind) ? 3.5 : 0), x.ask ? 4.5 : 3, 20)
+		return clamp(1.5 + n / 4 + (c.kind === 'mock' ? 5 : VISUAL.includes(c.kind) ? 3 : 0), 3, 16)
 	}
 	function filmChanged() {
 		const on = film.active && !film.paused
 		playBtn.replaceChildren(icon(on ? 'pause' : 'play'))
 		playBtn.title = on ? 'Anhalten (Leertaste)' : film.active ? 'Weiter (Leertaste)' : 'Film abspielen (Z)'
 		playBtn.setAttribute('aria-label', playBtn.title)
+		speedIn.value = film.speed()
+		speedOut.textContent = `${film.speed().toFixed(1).replace('.', ',')}×`
+		soundBtn.hidden = !film.voices.length
 		soundBtn.replaceChildren(icon(film.soundOn() ? 'volume-2' : 'volume-x'))
 		document.body.classList.toggle('film', film.active)
 		tourLabel()
@@ -969,29 +1034,27 @@ export function openBoard(boardId, app) {
 		if (ended) fit(true)
 		if (ended && followAfter) setFollow(true)
 	}
-	function filmDialog() {
+	function setSpeed(v) {
+		film.set('speed', clamp(Math.round(v * 10) / 10, SPEED.min, SPEED.max))
+	}
+	function voiceDialog() {
 		film.unlock()
-		const radio = (name, value, label, on, change) => h('label', {}, h('input', { type: 'radio', name, value, checked: on, onchange: change }), h('span', {}, label))
-		const d = dialog('Stimme und Tempo',
-			h('h3', {}, 'Tempo'),
-			h('div.picks', {}, TEMPOS.map(([id, label]) => radio('tempo', id, label, (localStorage.getItem('film.tempo') || 'normal') === id, () => film.set('tempo', id)))),
-			film.voices.length > 0 && [
-				h('h3', {}, 'Stimme'),
-				h('div.picks', {}, radio('voice', '', 'Ohne Ton', !film.soundOn(), () => film.set('sound', '0')),
-					film.voices.map(v => radio('voice', v.id, v.name, film.soundOn() && film.voice() === v.id, () => attempt(async () => {
-						film.set('voice', v.id)
-						film.set('sound', '1')
-						await film.sample(v.id)
-					})))),
-				h('p.small', {}, 'Antippen zum Anhören. Arbeiten mehrere Agents mit, bekommt jeder weitere eine eigene Stimme.')])
-		d.classList.add('film-set')
+		const radio = (value, label, on, change) => h('label', {}, h('input', { type: 'radio', name: 'voice', value, checked: on, onchange: change }), h('span', {}, label))
+		dialog('Stimme',
+			h('div.picks', {}, radio('', 'Ohne Ton', !film.soundOn(), () => film.set('sound', '0')),
+				film.voices.map(v => radio(v.id, v.name, film.soundOn() && film.voice() === v.id, () => attempt(async () => {
+					film.set('voice', v.id)
+					film.set('sound', '1')
+					await film.sample(v.id)
+				})))),
+			h('p.small', {}, 'Antippen zum Anhören. Arbeiten mehrere Agents mit, bekommt jeder weitere eine eigene Stimme.')).classList.add('film-set')
 	}
 
 	// ------------------------------------------------------------ Ziehen
 
 	const fingers = new Map()
 	let press = null, pinch = null
-	const busyTarget = t => t.closest('button, a, textarea, input, iframe, form, summary, .arrow, .plot-area')
+	const busyTarget = t => t.closest('button, a, textarea, input, iframe, form, summary, .arrow, .plot-area') || (x => x && x.scrollWidth > x.clientWidth + 1)(t.closest('.sheet-scroll'))
 
 	viewport.addEventListener('pointerover', e => {
 		const id = e.target.closest('.card')?.dataset.id || null
@@ -1042,7 +1105,7 @@ export function openBoard(boardId, app) {
 			viewport.setPointerCapture(press.pointer)
 			setFollow(false)
 			// Mit dem Finger verschiebt man das Brett, Karten erst nach dem Antippen.
-			if (!full && press.id && (!press.touch || selected === press.id || press.type === 'section') && !connecting && press.id !== 'draft') {
+			if (!full && press.id && (!press.touch || selected === press.id || press.type === 'section') && !connecting && press.id !== 'draft' && ours(s.cards.get(press.id) || s.sections.get(press.id))) {
 				const r = rects.get(press.id)
 				drag = { type: press.type, id: press.id, x: r.x, y: r.y, from: { ...r }, tilt: 0 }
 				nodes.get(press.id).classList.add('dragging')
@@ -1150,6 +1213,7 @@ export function openBoard(boardId, app) {
 		return new Promise(ok => c.toBlob(b => ok(b || file), 'image/jpeg', 0.88))
 	}
 	async function addImages(list, at) {
+		if (!can('write')) return
 		const pictures = list.filter(f => f.type.startsWith('image/'))
 		if (!pictures.length) return toast('Das ist kein Bild')
 		const p = at || (() => { const [x, y] = centre(), b = viewport.getBoundingClientRect(); return toWorld({ clientX: b.left + x, clientY: b.top + y }) })()
@@ -1165,8 +1229,16 @@ export function openBoard(boardId, app) {
 		})
 	}
 	addEventListener('paste', e => {
+		if (document.querySelector('dialog[open]') || e.target.closest?.('input, textarea, [contenteditable]')) return
 		const list = [...(e.clipboardData?.files || [])]
-		if (!list.length || document.querySelector('dialog[open]')) return
+		const text = e.clipboardData?.getData('text/plain') || ''
+		if (!list.length && can('write') && looksLikeTable(text)) {
+			const data = tableOf(text, 'Eingefügte Tabelle')
+			if (!data) return
+			e.preventDefault()
+			return newTable(data)
+		}
+		if (!list.length) return
 		e.preventDefault()
 		addImages(list)
 	})
@@ -1174,6 +1246,7 @@ export function openBoard(boardId, app) {
 	addEventListener('dragover', e => {
 		if (!e.dataTransfer?.types.includes('Files')) return
 		e.preventDefault()
+		if (!can('write')) return
 		dropEl.hidden = false
 		clearTimeout(over)
 		over = setTimeout(() => { dropEl.hidden = true }, 200)
@@ -1182,7 +1255,19 @@ export function openBoard(boardId, app) {
 		if (!e.dataTransfer?.files.length) return
 		e.preventDefault()
 		dropEl.hidden = true
-		addImages([...e.dataTransfer.files], isList() ? null : toWorld(e))
+		const files = [...e.dataTransfer.files], at = isList() ? null : toWorld(e)
+		// CSV- und TSV-Dateien werden Tabellen, alles andere Bilder.
+		for (const f of files.filter(f => /\.(csv|tsv|txt)$/i.test(f.name) || /^text\/(csv|tab-separated-values)/.test(f.type))) {
+			if (!can('write')) break
+			attempt(async () => {
+				if (f.size > 1024 * 1024) throw new Error(`„${f.name}“ ist zu groß für eine Tabelle (höchstens 1 MB)`)
+				const data = tableOf(await f.text(), f.name.replace(/\.[^.]+$/, '').slice(0, 200))
+				if (!data) throw new Error(`In „${f.name}“ steht keine Tabelle`)
+				await newTable(data, at)
+			})
+		}
+		const pictures = files.filter(f => !/\.(csv|tsv|txt)$/i.test(f.name) && !/^text\//.test(f.type))
+		if (pictures.length) addImages(pictures, at)
 	})
 
 	// ------------------------------------------------------------ Aktionen
@@ -1210,13 +1295,15 @@ export function openBoard(boardId, app) {
 	viewport.addEventListener('dblclick', e => {
 		if (isList() || full || busyTarget(e.target)) return
 		const id = e.target.closest('.card')?.dataset.id
-		if (id) return id !== 'draft' && edit(id)
+		if (id && e.target.closest('.sheet')) return enlarge(s.cards.get(id))
+		if (id) return id !== 'draft' && ours(s.cards.get(id)) && edit(id)
 		const p = toWorld(e)
 		const section = sectionAt(p)
 		startDraft(section ? { section } : { x: Math.round(p.x - 20), y: Math.round(p.y - 20) })
 	})
 
 	function startDraft(where) {
+		if (!can('write')) return
 		if (draft) return nodes.get('draft').querySelector('textarea').focus()
 		if (!where) {
 			const first = [...s.sections.values()].sort(byOrder)
@@ -1417,13 +1504,13 @@ export function openBoard(boardId, app) {
 		})
 	}
 	function drawNotify() {
-		notifyBtn.hidden = !canNotify
+		notifyBtn.hidden = !canNotify || !!s.role
 		notifyBtn.setAttribute('aria-pressed', wantsNotify())
 		notifyBtn.replaceChildren(icon('bell'), wantsNotify() ? 'Mitteilungen sind an' : 'Bescheid geben, wenn ich gebraucht werde')
 	}
 	function alertFor(e) {
 		if (e.human || !document.hidden) return
-		const asks = e.type === 'card' && ['question', 'options'].includes(e.kind)
+		const asks = !s.role && e.type === 'card' && ['question', 'options'].includes(e.kind)
 		if (!asks && e.type !== 'done' && e.type !== 'say') return
 		missed++
 		header()
@@ -1442,16 +1529,89 @@ export function openBoard(boardId, app) {
 		return h('div', {}, h('div.copy-row', {}, field, h('button.btn.primary', { type: 'button', onclick: async () => { await copy(s.link); toast('Link kopiert') } }, icon('copy'), 'Kopieren')),
 			h('button.text-btn', { type: 'button', onclick: async () => { await copy(invite()); toast('Nachricht mit Link kopiert') } }, 'Als fertige Nachricht kopieren'))
 	}
+	// Teilen: oben der volle Link für die eigenen Agents, darunter je ein eigener Link pro Person mit Rechten und Ablauf.
+	const ROLES = { view: ['Ansehen', 'Liest alles und schaut den Film, kann nichts schreiben.'], talk: ['Mitreden', 'Kann dazu kommentieren, abstimmen und Nachrichten schreiben.'], work: ['Mitarbeiten', 'Kann dazu Karten anlegen, aber nur eigene ändern und löschen.'] }
+	const TIMES = [['1', '1 Tag'], ['7', '1 Woche'], ['30', '30 Tage'], ['', 'Unbegrenzt']]
+	const daysOf = v => v === '' ? null : Number(v)
 	function shareDialog() {
-		const d = dialog('Link für deinen Agent', h('p', {}, 'Im Link steckt das Passwort für dieses eine Brett. Der Agent bekommt darüber die Anleitung und alles, was schon auf dem Brett steht.'), linkRow(),
-			s.owner && h('footer', {}, h('button.btn', { type: 'button', onclick: () => attempt(async () => {
+		const d = dialog('Teilen',
+			h('h3', {}, s.role ? 'Für deinen Agent' : 'Für deine Agents'),
+			h('p', {}, s.role ? 'Dein Agent bekommt damit dieselben Rechte wie du.' : 'Voller Zugriff auf dieses Brett: auch fremde Karten ändern und löschen. Nicht an andere weitergeben.'), linkRow(),
+			s.owner && h('button.text-btn', { type: 'button', onclick: () => attempt(async () => {
 				s.link = (await api(url('/key'), 'POST')).link
 				d.close()
 				shareDialog()
 				toast('Neuer Link. Der alte geht nicht mehr.')
-			}) }, icon('refresh-cw'), 'Neuen Link erzeugen')))
+			}) }, 'Neuen Link erzeugen, der alte gilt dann nicht mehr'))
+		d.classList.add('share')
+		if (s.owner) guestLinks(d.firstChild)
+	}
+	function guestLinks(box) {
+		const rows = h('ul.guests')
+		const value = el => el.querySelector('input:checked').value
+		const picks = (group, start, hint) => h('div.picks', { role: 'radiogroup', 'aria-label': 'Rechte' }, Object.entries(ROLES).map(([id, [label, text]]) => h('label', {}, h('input', { type: 'radio', name: group, value: id, checked: id === start, onchange: () => { hint.textContent = text } }), h('span', {}, label))))
+		// Personen mit Konto: suchen, Rechte wählen, einladen. Sie sehen das Brett dann in ihrer Übersicht.
+		const found = h('ul.people')
+		const personWhat = h('p.hint', {}, ROLES.talk[1])
+		const personRoles = picks('person-role', 'talk', personWhat)
+		let looking
+		const person = h('input', { type: 'search', id: 'person', placeholder: '@name oder Name suchen', autocomplete: 'off', spellcheck: false, 'aria-label': 'Person suchen', oninput: () => { clearTimeout(looking); looking = setTimeout(look, 150) } })
+		async function look() {
+			const text = person.value.trim()
+			if (!text) return found.replaceChildren()
+			const out = await api(`/api/users?q=${encodeURIComponent(text)}`).catch(() => null)
+			if (!out || person.value.trim() !== text) return
+			found.replaceChildren(...(out.users.length ? out.users.map(u => h('li', {}, h('button.person', { type: 'button', onclick: () => invite(u) }, h('b', {}, `@${u.handle}`), h('span', {}, u.name), h('span.add', {}, icon('plus'), 'Einladen'))))
+				: [h('li.none', {}, 'Niemand mit diesem Namen')]))
+		}
+		const invite = u => attempt(async () => {
+			await api(url('/shares'), 'POST', { user: u.id, role: value(personRoles), days: null })
+			toast(`@${u.handle} kann jetzt ${{ view: 'zuschauen', talk: 'mitreden', work: 'mitarbeiten' }[value(personRoles)]}`)
+			person.value = ''
+			found.replaceChildren()
+			draw()
+		})
+		const name = h('input', { id: 'guest-name', maxlength: 30, required: true, autocomplete: 'off', placeholder: 'Zum Beispiel: Max' })
+		const what = h('p.hint', {}, ROLES.talk[1])
+		const roles = picks('role', 'talk', what)
+		const times = h('div.picks', { role: 'radiogroup', 'aria-label': 'Gilt' }, TIMES.map(([v, label]) => h('label', {}, h('input', { type: 'radio', name: 'days', value: v, checked: v === '7' }), h('span', {}, label))))
+		const left = x => {
+			if (!x.expires) return 'Unbegrenzt'
+			const t = x.expires - Date.now()
+			return t <= 0 ? 'Abgelaufen' : t < 3600000 ? 'Unter 1 Std' : t < 2 * 86400000 ? `${Math.round(t / 3600000)} Std` : `${Math.round(t / 86400000)} Tage`
+		}
+		const label = x => x.user ? `@${x.user.handle}` : x.name
+		const change = (x, data) => attempt(async () => { await api(url(`/shares/${x.id}`), 'PATCH', data); toast(`Zugang von ${label(x)} geändert`) }).then(draw)
+		const accessHead = h('h3', {}, 'Wer Zugang hat')
+		async function draw() {
+			const out = await attempt(() => api(url('/shares')))
+			if (!out) return
+			rows.hidden = accessHead.hidden = !out.shares.length
+			rows.replaceChildren(...out.shares.map(x => h(`li${x.ended || x.user?.blocked ? '.ended' : ''}`, {},
+				h('div.guest-name', {}, h('b', {}, label(x)), h('small', {}, [x.user ? x.name : 'Link', x.user?.blocked ? 'Konto gesperrt' : x.ended ? 'abgelaufen' : x.seen ? `zuletzt da ${ago(x.seen)}` : 'war noch nicht da'].join(' · '))),
+				h('select', { 'aria-label': `Rechte von ${label(x)}`, onchange: e => change(x, { role: e.target.value }) }, Object.entries(ROLES).map(([id, [text]]) => h('option', { value: id, selected: id === x.role }, text))),
+				h('select', { 'aria-label': `Ablauf von ${label(x)}`, onchange: e => change(x, { days: daysOf(e.target.value) }) }, h('option', { value: 'now', selected: true, disabled: true }, left(x)), TIMES.map(([v, text]) => h('option', { value: v }, v ? `${text} ab jetzt` : text))),
+				x.link && iconButton('copy', `Link von ${label(x)} kopieren`, async () => { await copy(x.link); toast(`Link für ${label(x)} kopiert`) }),
+				iconButton('trash-2', `${label(x)} entfernen`, () => attempt(async () => { await api(url(`/shares/${x.id}`), 'DELETE'); toast(`${label(x)} hat keinen Zugang mehr`) }).then(draw)))))
+		}
+		box.append(
+			h('h3', {}, 'Personen mit Konto'), h('p', {}, 'Such nach dem @Namen. Wer eingeladen ist, findet das Brett in der eigenen Übersicht.'),
+			h('p.label', {}, 'Rechte'), personRoles, personWhat, person, found,
+			accessHead, rows,
+			h('h3', {}, 'Link für jemanden ohne Konto'), h('p', {}, 'Jede Person bekommt einen eigenen Link. Du kannst ihn jederzeit ändern oder sperren.'),
+			h('form', { onsubmit: e => { e.preventDefault(); attempt(async () => {
+				const x = await api(url('/shares'), 'POST', { name: name.value, role: value(roles), days: daysOf(value(times)) })
+				await copy(x.link)
+				toast(`Link für ${x.name} kopiert`)
+				name.value = ''
+				draw()
+			}) } },
+			h('label', { for: 'guest-name' }, 'Name'), name, h('p.label', {}, 'Rechte'), roles, what, h('p.label', {}, 'Gilt'), times,
+			h('footer', {}, h('button.btn.primary', {}, icon('link'), 'Link erzeugen und kopieren'))))
+		draw()
 	}
 	function drawStart() {
+		if (s.role) return emptyEl.append(h('h2', {}, 'Hier ist noch nichts'), h('p', {}, 'Sobald jemand etwas aufs Brett legt, siehst du es hier live.'))
 		emptyEl.append(h('h2', {}, 'Gib deinem Agent diesen Link'), h('p', {}, 'Sobald er ihn öffnet, siehst du hier live, was er denkt.'), linkRow(), h('p.hint', {}, 'Du kannst auch selbst anfangen: doppelt aufs Brett klicken oder ein Bild reinziehen.'))
 	}
 
@@ -1472,7 +1632,8 @@ export function openBoard(boardId, app) {
 		else if (e.key === 'f') fit(true)
 		else if (e.key === 's') standDialog()
 		else if (e.key === 'z') film.active ? film.toggle() : startFilm()
-		else if (e.key === 't') filmDialog()
+		else if (full && (e.key === '+' || e.key === '-')) { setSpeed(film.speed() + (e.key === '+' ? 0.1 : -0.1)); wake() }
+		else if (e.key === 't' && film.voices.length) voiceDialog()
 		else if (e.key === 'm' && film.voices.length) film.set('sound', film.soundOn() ? '0' : '1')
 		else if (e.key === 'n' && !full) { e.preventDefault(); startDraft() }
 		else if (e.key === 'Enter' && !full && e.target.classList?.contains('card')) connecting ? finishConnect(e.target.dataset.id) : select(e.target.dataset.id)
@@ -1495,7 +1656,7 @@ export function openBoard(boardId, app) {
 			agentsEl.classList.toggle('many', shown.length > 1)
 		}
 		const open = [...s.cards.values()].filter(isOpen).length
-		waitingBtn.hidden = !open
+		waitingBtn.hidden = !open || !!s.role
 		waitingBtn.replaceChildren(h('b', {}, String(open)), h('span', {}, open === 1 ? 'wartet auf dich' : 'warten auf dich'))
 		listenEl.textContent = whoListens(states)
 		// Am Handy gibt es die Namen oben nicht, dort steht der Stand am Reiter.
@@ -1507,6 +1668,7 @@ export function openBoard(boardId, app) {
 	// Über dem Schreibfeld: wer liest mit, worauf wartet er, und was tun, wenn keiner da ist.
 	function whoListens(states) {
 		const here = states.filter(a => isHere(a.key))
+		if (here.length && s.role) return here.map(a => `${a.name} ${a.text}.`).join(' ')
 		if (here.length) return here.map(a => {
 			if (a.key === 'listens') return `${a.name} hört zu. Es ist nichts offen, schreib einfach.`
 			if (a.key !== 'waits') return `${a.name} ${a.text}${a.key === 'works' ? ' und liest dich danach' : ''}.`
@@ -1515,6 +1677,7 @@ export function openBoard(boardId, app) {
 		}).join(' ')
 		const last = states.filter(a => a.key !== 'away').sort((a, b) => s.presence[b.name].last - s.presence[a.name].last)[0]
 		if (!last) return 'Noch kein Agent auf dem Brett'
+		if (s.role) return `${last.name} ${last.text}.`
 		return last.key === 'done' ? `${last.name} ist fertig und liest nicht mehr mit. Soll es weitergehen, gib im Chat Bescheid.` : `${last.name} hört gerade nicht zu (${last.text}). Schreib hier, und wenn nichts kommt, gib im Chat Bescheid.`
 	}
 
@@ -1543,7 +1706,7 @@ export function openBoard(boardId, app) {
 		const t = e.title ? `„${e.title}“` : ''
 		const verb = {
 			think: null, say: null, done: 'ist fertig',
-			card: { question: `fragt: ${t}`, options: `stellt zur Wahl: ${t}`, image: e.title === 'Bild' ? 'zeigt ein Bild' : `zeigt ${t}`, svg: `zeichnet ${t}`, diagram: `zeichnet ${t}`, mindmap: `zeichnet ${t}`, mock: `entwirft ${t}` }[e.kind] || `schreibt ${t}`,
+			card: { question: `fragt: ${t}`, options: `stellt zur Wahl: ${t}`, image: e.title === 'Bild' ? 'zeigt ein Bild' : `zeigt ${t}`, svg: `zeichnet ${t}`, diagram: `zeichnet ${t}`, mindmap: `zeichnet ${t}`, mock: `entwirft ${t}`, table: `legt die Tabelle ${t} an` }[e.kind] || `schreibt ${t}`,
 			check: `hakt ab in ${t}`, edit: `ändert ${t}`, delete: `löscht ${t}`, restore: `holt ${t} zurück`, section: `legt den Bereich ${t} an`,
 			comment: `zu ${t}`, vote: e.value > 0 ? `ist für ${t}` : e.value < 0 ? `ist gegen ${t}` : `nimmt die Stimme zu ${t} zurück`,
 			decide: e.option === null ? `macht ${t} wieder auf` : `entscheidet ${t}`, link: `verbindet ${t}`, board: 'ändert Titel oder Auftrag',
@@ -1553,6 +1716,11 @@ export function openBoard(boardId, app) {
 		const du = { hakt: 'hakst', schreibt: 'schreibst', fragt: 'fragst', stellt: 'stellst', zeigt: 'zeigst', zeichnet: 'zeichnest', entwirft: 'entwirfst', ändert: 'änderst', löscht: 'löschst', holt: 'holst', legt: 'legst', ist: 'bist', nimmt: 'nimmst', macht: 'machst', entscheidet: 'entscheidest', verbindet: 'verbindest' }
 		const line = verb && e.by === s.me ? verb.replace(/^\S+?(?=:|\s)/, w => du[w] || w) : verb
 		const text = ['think', 'say', 'comment', 'decide', 'done', 'check'].includes(e.type) ? e.text : ''
+		// Wer eine Tabelle füllt, ändert sie zwanzigmal hintereinander. Im Verlauf steht das einmal.
+		if (e.type === 'edit' && lastEvent && ['card', 'edit'].includes(lastEvent.type) && lastEvent.by === e.by && lastEvent.card === e.card && e.ts - lastEvent.ts < 600000) {
+			lastEvent = e
+			return null
+		}
 		// Beiträge desselben Agents kurz nacheinander gehören zusammen.
 		const same = lastEvent && lastEvent.by === e.by && e.ts - lastEvent.ts < 180000
 		lastEvent = e

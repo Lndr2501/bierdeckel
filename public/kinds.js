@@ -3,6 +3,7 @@
 // Hat es .play(), läuft beim Ankommen einer neuen Karte eine Zeichen-Bewegung.
 import { h, icon, markdown, isDark, cssColor } from './util.js'
 import DOMPurify from './vendor/purify.es.mjs'
+import { tableCard, tableEditor } from './table.js'
 
 const NS = 'http://www.w3.org/2000/svg'
 const SERIES = 6
@@ -69,7 +70,7 @@ export const KINDS = {
 		const bar = h('i'), count = h('span')
 		let now = c.steps
 		// Ein Klick irgendwo in die Zeile hakt ab, noch einer macht sie wieder auf.
-		const rows = c.steps.map((x, i) => h('li', {}, h('button', { type: 'button', onclick: () => {
+		const rows = c.steps.map((x, i) => h('li', {}, h('button', { type: 'button', disabled: !ctx.own(c), onclick: () => {
 			const next = now[i].status === 'done' ? 'open' : 'done'
 			ctx.patch(c.id, { steps: now.map((y, j) => j === i ? { ...y, status: next } : y) })
 		} }, h('i.tick', {}, icon('check')), h('span.step', {}, x.when && h('small', {}, x.when), h('span', { 'data-write': true }, x.text)))))
@@ -82,7 +83,7 @@ export const KINDS = {
 			rows.forEach((r, i) => {
 				r.className = now[i].status
 				const b = r.firstChild
-				b.title = now[i].status === 'done' ? 'Wieder aufmachen' : 'Abhaken'
+				b.title = b.disabled ? '' : now[i].status === 'done' ? 'Wieder aufmachen' : 'Abhaken'
 				b.setAttribute('aria-pressed', now[i].status === 'done')
 				b.setAttribute('aria-label', `${now[i].text}: ${label[now[i].status]}`)
 			})
@@ -111,6 +112,7 @@ export const KINDS = {
 	},
 
 	chart: c => chart(c),
+	table: (c, ctx) => ctx.large ? tableEditor(c, ctx) : tableCard(c, ctx),
 	matrix: c => matrix(c),
 	mindmap: c => mindmap(c),
 
@@ -119,7 +121,7 @@ export const KINDS = {
 		const root = host.attachShadow({ mode: 'open' })
 		const clean = DOMPurify.sanitize(c.svg, { USE_PROFILES: { svg: true, svgFilters: true }, ADD_TAGS: ['style'], FORBID_TAGS: ['a', 'image', 'foreignObject'] })
 		// Eigene Welt: Stile der Zeichnung bleiben in der Karte, Farben des Bretts kommen als Variablen hinein.
-		root.innerHTML = `<style>:host{display:block;contain:content}svg{display:block;width:100%;height:auto;font-family:${FONT.replaceAll('"', "'")}}.draw{stroke-dasharray:1;stroke-dashoffset:1;animation:draw var(--t) cubic-bezier(.5,0,.2,1) var(--d) forwards}.show{opacity:0;animation:show .5s ease-out var(--d) forwards}@keyframes draw{to{stroke-dashoffset:0}}@keyframes show{to{opacity:1}}</style>${clean}`
+		root.innerHTML = `<style>:host{display:block;contain:content}svg{display:block;width:100%;height:auto;max-height:100%;font-family:${FONT.replaceAll('"', "'")}}.draw{stroke-dasharray:1;stroke-dashoffset:1;animation:draw var(--t) cubic-bezier(.5,0,.2,1) var(--d) forwards}.show{opacity:0;animation:show .5s ease-out var(--d) forwards}@keyframes draw{to{stroke-dashoffset:0}}@keyframes show{to{opacity:1}}</style>${clean}`
 		const svg = root.querySelector('svg')
 		if (svg) {
 			svg.removeAttribute('width')
@@ -144,7 +146,10 @@ export const KINDS = {
 				}, i * step + 1100)
 			})
 		}
-		return host
+		// Zeichnungen dürfen :host gestalten. Die Hülle sorgt dafür, dass sie ihren Platz nicht verlassen.
+		const frame = h('div.frame', {}, host)
+		frame.play = host.play
+		return frame
 	},
 
 	image(c, ctx) {
@@ -317,7 +322,8 @@ function ticks(lo, hi, n = 4) {
 	const raw = (hi - lo) / n, p = 10 ** Math.floor(Math.log10(raw))
 	const step = [1, 2, 2.5, 5, 10].map(m => m * p).find(x => x >= raw)
 	const out = []
-	for (let v = Math.floor(lo / step) * step; v < hi + step * 0.999; v += step) out.push(Math.round(v / p * 1000) * p / 1000)
+	const first = Math.floor(lo / step) * step
+	for (let i = 0, v = first; i < 20 && v < hi + step * 0.999; v = first + ++i * step) out.push(Math.round(v / p * 1000) * p / 1000)
 	return out
 }
 

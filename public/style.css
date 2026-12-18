@@ -340,8 +340,8 @@ label + .hint { margin-bottom: 8px }
 .twig.d1 rect { fill: color-mix(in srgb, var(--twig) 17%, var(--card)) }
 .branch { fill: none; stroke-linecap: round }
 
-.drawing { margin-top: 16px }
-.kind-svg .drawing:first-child { margin-top: 0 }
+.frame { margin-top: 16px; contain: paint; overflow: hidden }
+.kind-svg .frame:first-child { margin-top: 0 }
 .mock { margin-top: 16px; border-radius: 14px; overflow: hidden; box-shadow: 0 0 0 1px var(--line); background: var(--card) }
 .mock iframe { display: block; width: 100%; height: 100%; border: 0 }
 .card:not(.selected):not(.focus) .mock { pointer-events: none }
@@ -460,6 +460,9 @@ label + .hint { margin-bottom: 8px }
 .tour-text b { overflow: hidden; text-overflow: ellipsis }
 .tour-text span { font-size: 13px; color: var(--ink-3); font-variant-numeric: tabular-nums }
 .full .board { --side: 0px }
+.stage-bar .speed { display: flex; align-items: center; margin: 0; gap: 10px; padding: 0 8px 0 10px; cursor: pointer }
+.speed input { width: 120px; height: 44px; margin: 0; accent-color: var(--ink); cursor: pointer; touch-action: none }
+.speed output { min-width: 34px; font-weight: 600; font-variant-numeric: tabular-nums }
 .full .stage-bar { display: flex }
 .full :is(.head, .tools, .side, .minimap, .tabs) { display: none }
 .full.quiet .stage-bar { translate: 0 100px; opacity: 0 }
@@ -513,7 +516,8 @@ dialog.big { width: calc(100vw - 32px); height: calc(100dvh - 32px); max-width: 
 .big .dialog-box { height: 100%; display: flex; flex-direction: column }
 .large { flex: 1; min-height: 0; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; font-size: 17px }
 .large > * { margin: 0; width: 100% }
-.large :is(.diagram, .mindmap, .drawing) { height: 100%; place-items: center }
+.large :is(.diagram, .mindmap, .frame, .drawing) { height: 100%; place-items: center }
+.large .drawing { width: 100%; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr) }
 .large :is(.diagram, .mindmap) svg { width: 100% !important; height: 100% !important; max-width: none !important }
 .large .chart, .large .matrix { width: min(100%, calc((100dvh - 180px) * 1.5)); margin: auto }
 .large .matrix { margin: 0 0 24px 24px }
@@ -551,6 +555,41 @@ dialog.stand { width: min(640px, calc(100vw - 32px)) }
 /* Außerhalb des Bildes */
 .card.off { visibility: hidden }
 
+/* Teilen und Gäste */
+.no-talk .only-talk, .no-write .only-write, .no-owner .only-owner, .no-account .only-account { display: none !important }
+.no-account .board-title { padding-left: 14px }
+.guest { padding: 0 14px; font-size: 14px; font-weight: 550; white-space: nowrap }
+.steps button:disabled { cursor: inherit }
+.steps button:disabled:hover { background: none }
+.steps button:disabled:hover .tick { scale: none }
+.share h3 { font: 650 17px/24px var(--display); margin-bottom: 4px }
+.share .dialog-box > h3:not(:first-of-type) { margin-top: 24px; padding-top: 24px; border-top: 1px solid var(--line) }
+.share .label { font-weight: 550; margin: 16px 0 8px }
+.share .hint { margin-top: 8px }
+.guests { list-style: none; padding: 0; margin: 12px 0 0 }
+.guests li { display: flex; align-items: center; gap: 4px; padding: 8px 0 }
+.guests li + li { border-top: 1px solid var(--line) }
+.guest-name { flex: 1; min-width: 0 }
+.guest-name b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.guest-name small { font-size: 13px; line-height: 18px; color: var(--ink-3) }
+.guests select { height: 36px; padding: 0 8px; border: 0; border-radius: 18px; background: var(--raised); color: inherit; font: inherit; font-size: 14px; max-width: 132px; cursor: pointer }
+.guests select:focus-visible { outline: 2px solid var(--blue) }
+.guests .ended .guest-name { color: var(--ink-3) }
+.account .dialog-box > h3, .account .dialog-box > div > h3:not(:first-child) { margin-top: 24px; padding-top: 24px; border-top: 1px solid var(--line) }
+.account .dialog-box > div > h3 { font: 650 17px/24px var(--display); margin-bottom: 8px }
+.account form label:first-child { margin-top: 0 }
+.account .dialog-box > div > p + form { margin-top: 12px }
+.shelf { font: 650 22px/28px var(--display); margin: 48px 0 20px }
+.people { list-style: none; padding: 0; margin: 8px 0 0 }
+.people:empty { display: none }
+.person { display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 12px; border-radius: 14px; text-align: left }
+.person:hover, .person:focus-visible { background: var(--raised) }
+.person span:not(.add) { flex: 1; min-width: 0; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.person .add { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; font-weight: 550 }
+.person .add svg { width: 14px; height: 14px }
+.people .none { padding: 8px 12px; color: var(--ink-3); font-size: 14px }
+.share input[type=search] { margin-top: 12px }
+
 /* Film: Untertitel, Kapitel, Einstellungen */
 .caption, .chapter { display: none }
 .film.full .caption:not(:empty) { display: block; position: absolute; z-index: 20; left: 50%; bottom: 92px; transform: translateX(-50%); width: max-content; max-width: min(860px, calc(100vw - 32px)); padding: 8px 20px; border-radius: 18px; background: rgb(18 19 20 / .84); color: #fff; font-size: clamp(16px, 1.5vw, 21px); line-height: 1.4; text-align: center; text-wrap: balance; pointer-events: none; transition: bottom 400ms var(--soft) }
@@ -558,9 +597,8 @@ dialog.stand { width: min(640px, calc(100vw - 32px)) }
 .film.full .chapter:not([hidden]) { display: block; position: absolute; z-index: 20; left: 32px; top: 28px; padding: 10px 22px; border-radius: 24px; background: var(--ink); color: var(--on-ink); font: 650 clamp(20px, 2.2vw, 30px)/1.25 var(--display); pointer-events: none; animation: chapter 4200ms var(--soft) both }
 @keyframes chapter { 0% { opacity: 0; transform: translateX(-24px) } 12%, 86% { opacity: 1; transform: none } 100% { opacity: 0 } }
 .film .pen:not(.talks) { opacity: 0 }
-.film-set h3 { font: 650 17px/24px var(--display); margin: 20px 0 8px }
 .picks { display: flex; flex-wrap: wrap; gap: 8px }
-.picks label { position: relative; cursor: pointer }
+.picks label { position: relative; margin: 0; cursor: pointer }
 .picks input { position: absolute; inset: 0; opacity: 0; width: 100%; height: 100%; margin: 0; cursor: pointer }
 .picks span { display: block; padding: 10px 18px; border-radius: 22px; background: var(--raised); font-weight: 550 }
 .picks input:checked + span { background: var(--ink); color: var(--on-ink) }
@@ -582,9 +620,15 @@ dialog.stand { width: min(640px, calc(100vw - 32px)) }
 	.overview { padding: 24px 16px 48px }
 	.tiles { gap: 16px }
 	.copy-row { flex-wrap: wrap }
+	.guests li { flex-wrap: wrap }
+	.guest-name { flex: 1 0 100% }
+	.guests select { flex: 1; min-width: 0; max-width: none; padding: 0 4px 0 10px; font-size: 13px }
 	.tour-text { min-width: 0; width: clamp(56px, calc(100vw - 300px), 120px); padding: 0 4px }
 	.stage-bar { bottom: max(16px, env(safe-area-inset-bottom)); gap: 0 }
+	.stage-bar { flex-wrap: wrap; justify-content: center; width: min(360px, calc(100vw - 24px)) }
 	.stage-bar .rule { margin: 0 2px }
+	.stage-bar .speed { order: 1; flex: 1 0 100% }
+	.speed input { flex: 1 }
 }
 
 /* Handy: kein Riesenbrett zum Schieben, sondern alles untereinander. Das Brett selbst gibt es im Vollbild. */
@@ -635,3 +679,81 @@ dialog.stand { width: min(640px, calc(100vw - 32px)) }
 .list .mode, .list .offline { top: 112px }
 
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important } }
+
+/* Tabellen: ruhig wie ein Blatt Papier, Zahlen rechtsbündig in gleich breiten Ziffern */
+.sheet { margin-top: 16px }
+.sheet-scroll { overflow: auto; border-radius: 12px; box-shadow: inset 0 0 0 1px var(--line); background: var(--card) }
+.grid { border-collapse: separate; border-spacing: 0; font-size: 13px; line-height: 18px; font-variant-numeric: tabular-nums; min-width: 100% }
+.grid th, .grid td { padding: 7px 10px; border-bottom: 1px solid var(--line); border-right: 1px solid var(--line); text-align: left; white-space: nowrap; max-width: 260px; overflow: hidden; text-overflow: ellipsis; vertical-align: middle }
+.grid tr > :last-child { border-right: 0 }
+.grid tbody tr:last-child > * { border-bottom: 0 }
+.grid thead th { position: sticky; top: 0; z-index: 2; background: var(--raised); font-weight: 600; color: var(--ink); border-bottom-color: var(--line-strong) }
+.grid tbody th, .grid tfoot th, .grid .corner { position: sticky; left: 0; z-index: 1; background: var(--area); color: var(--ink-3); font-weight: 500; font-size: 12px; text-align: right; min-width: 36px; padding-inline: 8px }
+.grid .corner { z-index: 3; background: var(--raised) }
+.grid thead .num, .grid .num { text-align: right }
+.grid .neg { color: var(--bad) }
+.grid .err { color: var(--bad); font-weight: 600 }
+.grid td[style*="--bar"] { background: linear-gradient(90deg, color-mix(in srgb, var(--c1) 22%, transparent) var(--bar), transparent var(--bar)) }
+.grid tfoot > tr > * { position: sticky; bottom: 0; background: var(--raised); font-weight: 650; border-top: 1px solid var(--line-strong); border-bottom: 0 }
+.grid tfoot th { z-index: 3; color: var(--ink) }
+.grid .col { display: inline-flex; align-items: baseline; gap: 6px; max-width: 100%; font: inherit; color: inherit }
+.grid .col small { font-size: 10px; font-weight: 600; color: var(--ink-3); letter-spacing: .02em }
+.grid .col span { overflow: hidden; text-overflow: ellipsis }
+.grid .sort svg { width: 12px; height: 12px; vertical-align: -1px }
+.grid button.col:hover span { text-decoration: underline; text-underline-offset: 3px }
+.grid .check { text-align: center }
+.grid .box { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 5px; box-shadow: inset 0 0 0 1.5px var(--line-strong); vertical-align: middle; transition: background-color 160ms }
+.grid .box.on { background: var(--ink); color: var(--on-ink); box-shadow: none }
+.grid .box svg { width: 13px; height: 13px; stroke-width: 3 }
+.grid .tick-cell { display: inline-grid; place-items: center; padding: 2px; border-radius: 6px }
+.grid .tick-cell:hover .box { box-shadow: inset 0 0 0 1.5px var(--ink) }
+.grid .tag { display: inline-block; height: auto; padding: 1px 8px; border-radius: 10px; font-size: 12px; font-weight: 550; background: var(--raised) }
+.grid .tag.t1 { background: var(--t1) } .grid .tag.t2 { background: var(--t2) } .grid .tag.t3 { background: var(--t3) }
+.grid .tag.t4 { background: var(--t4) } .grid .tag.t5 { background: var(--t5) } .grid .tag.t6 { background: var(--t6) }
+.sheet-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 10px; font-size: 13px; color: var(--ink-3) }
+.btn.small { height: 32px; padding: 0 12px; gap: 6px; font-size: 13px; border-radius: 16px }
+.btn.small svg { width: 15px; height: 15px }
+.btn.small.on { background: var(--ink); color: var(--on-ink); box-shadow: none }
+.btn:disabled, .icon-btn:disabled { opacity: .4; cursor: default; scale: 1 }
+
+/* Das große Blatt */
+.large-table { place-items: stretch }
+.sheet-editor { position: relative; display: flex; flex-direction: column; gap: 10px; height: 100%; min-height: 0 }
+.sheet-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap }
+.sheet-ref { min-width: 64px; height: 32px; padding: 0 10px; display: grid; place-items: center; border-radius: 8px; background: var(--raised); font: 600 13px/1 ui-monospace, 'SF Mono', Menlo, monospace }
+.sheet-formula { flex: 1 1 260px; min-width: 160px; height: 32px; padding: 0 10px; border: 0; border-radius: 8px; background: var(--area); box-shadow: inset 0 0 0 1px var(--line); font: 13px/1 ui-monospace, 'SF Mono', Menlo, monospace }
+.sheet-formula:focus { outline: 2px solid var(--c1); outline-offset: -1px }
+.sheet-formula[readonly] { color: var(--ink-2) }
+.sheet-search { display: flex; align-items: center; gap: 6px; height: 32px; padding: 0 10px; border-radius: 16px; box-shadow: inset 0 0 0 1px var(--line-strong); color: var(--ink-3) }
+.sheet-search input { width: 120px; border: 0; background: none; font-size: 13px; outline: none; color: var(--ink) }
+.sheet-actions { display: flex; align-items: center; gap: 6px }
+.sheet-actions .icon-btn { width: 32px; height: 32px }
+.sheet-sheet { flex: 1; min-height: 0; outline: none }
+.sheet-sheet:focus-visible { box-shadow: inset 0 0 0 2px var(--c1) }
+.grid.big td { cursor: cell; user-select: none; min-width: 72px }
+.grid.big td.sel { background-color: color-mix(in srgb, var(--c1) 12%, var(--card)) }
+.grid.big td.cur { box-shadow: inset 0 0 0 2px var(--c1) }
+.grid.big td.editing { padding: 0; box-shadow: inset 0 0 0 2px var(--c1); overflow: visible }
+.grid.big thead th { padding-right: 4px }
+.grid.big thead th > .col { vertical-align: middle; margin-right: 2px }
+.grid.big tbody th { cursor: pointer; user-select: none }
+.grid.big tbody th:hover { color: var(--ink) }
+.grid .col-menu { width: 24px; height: 24px; vertical-align: middle; opacity: .5 }
+.grid th:hover .col-menu, .grid .col-menu:focus-visible { opacity: 1 }
+.grid .col-menu svg { width: 14px; height: 14px }
+.cell-edit { width: 100%; min-width: 120px; height: 32px; padding: 0 9px; border: 0; background: var(--card); font: inherit; outline: none }
+.sheet-status { font-size: 12px; color: var(--ink-3) }
+.sheet-menu { position: absolute; z-index: 10; width: 260px; padding: 8px; border-radius: 14px; background: var(--card); box-shadow: var(--high); display: grid; gap: 4px; font-size: 13px }
+.sheet-menu hr { border: 0; border-top: 1px solid var(--line); margin: 4px 0 }
+.sheet-menu .menu-col { display: grid; gap: 4px; padding: 4px 6px; color: var(--ink-3); font-size: 12px }
+.sheet-menu .menu-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 6px; color: var(--ink-2) }
+.sheet-menu .check-row { justify-content: flex-start }
+.sheet-menu input:not([type]), .sheet-menu select { height: 32px; padding: 0 8px; border: 0; border-radius: 8px; background: var(--area); box-shadow: inset 0 0 0 1px var(--line); font: inherit; color: var(--ink) }
+.sheet-menu .menu-row select { min-width: 120px }
+.menu-item { display: flex; align-items: center; gap: 10px; height: 34px; padding: 0 8px; border-radius: 8px; color: var(--ink) }
+.menu-item:hover, .menu-item:focus-visible { background: var(--raised); outline: none }
+.menu-item svg { color: var(--ink-3) }
+.grid.big tr.ghost th { opacity: .5 }
+.grid.big tr.ghost td:not(.cur) { background: color-mix(in srgb, var(--area) 50%, transparent) }
+.sheet-keys { position: absolute; width: 1px; height: 1px; opacity: 0; resize: none; border: 0; padding: 0; pointer-events: none }
+.sheet-sheet:focus-within { box-shadow: inset 0 0 0 1px var(--line-strong) }
