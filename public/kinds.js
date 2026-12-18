@@ -4,11 +4,12 @@
 import { h, icon, markdown, isDark, cssColor } from './util.js'
 import DOMPurify from './vendor/purify.es.mjs'
 import { tableCard, tableEditor } from './table.js'
+import { t as tr, LOCALE } from './i18n.js'
 
 const NS = 'http://www.w3.org/2000/svg'
 const SERIES = 6
 const series = i => i < SERIES ? `var(--c${i + 1})` : 'var(--ink-3)'
-const fmt = v => v.toLocaleString('de-DE', { maximumFractionDigits: 2 })
+const fmt = v => v.toLocaleString(LOCALE, { maximumFractionDigits: 2 })
 const FONT = '"Instrument Sans", system-ui, sans-serif'
 
 export function s(tag, props = {}, ...kids) {
@@ -43,10 +44,10 @@ export const KINDS = {
 			const pick = ctx.owner && h('button.btn.pick', { type: 'button', onclick: () => ctx.post(`/cards/${c.id}/decide`, { option: tiles[i].classList.contains('chosen') ? null : i }) })
 			return h(`section.option${o.recommended ? '.best' : ''}`, {},
 				h('h4', { 'data-write': true }, o.title),
-				o.recommended && h('p.advice', {}, `Tipp von ${ctx.name(c.by)}`),
+				o.recommended && h('p.advice', {}, tr('Tipp von {name}', { name: ctx.name(c.by) })),
 				o.text && markdown(o.text),
 				(o.pros.length || o.cons.length) ? h('ul.points', {}, o.pros.map(p => h('li', {}, icon('plus'), h('span', { 'data-write': true }, p))), o.cons.map(p => h('li.con', {}, icon('minus'), h('span', { 'data-write': true }, p)))) : null,
-				h('span.fill'), pick || h('p.advice.taken', {}, 'Entschieden'))
+				h('span.fill'), pick || h('p.advice.taken', {}, tr('Entschieden')))
 		})
 		const el = h(`div.options.n${Math.min(tiles.length, 4)}`, {}, tiles)
 		el.update = c => {
@@ -57,8 +58,8 @@ export const KINDS = {
 				const b = t.querySelector('.pick')
 				if (b) {
 					b.setAttribute('aria-pressed', mine)
-					b.title = mine ? 'Noch einmal klicken nimmt die Entscheidung zurück' : ''
-					b.replaceChildren(...(mine ? [icon('check'), 'Entschieden'] : [c.decided == null ? 'Das nehmen wir' : 'Doch das hier']))
+					b.title = mine ? tr('Noch einmal klicken nimmt die Entscheidung zurück') : ''
+					b.replaceChildren(...(mine ? [icon('check'), tr('Entschieden')] : [c.decided == null ? tr('Das nehmen wir') : tr('Doch das hier')]))
 				}
 			})
 		}
@@ -66,7 +67,7 @@ export const KINDS = {
 	},
 
 	steps(c, ctx) {
-		const label = { open: 'offen', doing: 'läuft', done: 'fertig' }
+		const label = { open: tr('offen'), doing: tr('läuft'), done: tr('fertig') }
 		const bar = h('i'), count = h('span')
 		let now = c.steps
 		// Ein Klick irgendwo in die Zeile hakt ab, noch einer macht sie wieder auf.
@@ -79,11 +80,11 @@ export const KINDS = {
 			now = c.steps
 			const done = now.filter(x => x.status === 'done').length
 			bar.style.transform = `scaleX(${done / now.length})`
-			count.textContent = `${done} von ${now.length}`
+			count.textContent = tr('{done} von {all}', { done, all: now.length })
 			rows.forEach((r, i) => {
 				r.className = now[i].status
 				const b = r.firstChild
-				b.title = b.disabled ? '' : now[i].status === 'done' ? 'Wieder aufmachen' : 'Abhaken'
+				b.title = b.disabled ? '' : now[i].status === 'done' ? tr('Wieder aufmachen') : tr('Abhaken')
 				b.setAttribute('aria-pressed', now[i].status === 'done')
 				b.setAttribute('aria-label', `${now[i].text}: ${label[now[i].status]}`)
 			})
@@ -103,7 +104,7 @@ export const KINDS = {
 			const t0 = performance.now()
 			const tick = t => {
 				const k = Math.min(1, Math.max(0, (t - t0) / 1100)), e = 1 - (1 - k) ** 4
-				values[i].textContent = k === 1 ? x.value : m[1] + (end * e).toLocaleString('de-DE', { minimumFractionDigits: digits, maximumFractionDigits: digits, useGrouping: group }) + m[4]
+				values[i].textContent = k === 1 ? x.value : m[1] + (end * e).toLocaleString(LOCALE, { minimumFractionDigits: digits, maximumFractionDigits: digits, useGrouping: group }) + m[4]
 				if (k < 1) requestAnimationFrame(tick)
 			}
 			requestAnimationFrame(tick)
@@ -153,7 +154,7 @@ export const KINDS = {
 	},
 
 	image(c, ctx) {
-		const img = h('img', { src: ctx.url(`/files/${c.file}`), alt: c.title || 'Bild', draggable: false, loading: 'lazy', width: c.w, height: c.h, onload: () => { box.classList.add('loaded'); ctx.resize() } })
+		const img = h('img', { src: ctx.url(`/files/${c.file}`), alt: c.title || tr('Bild'), draggable: false, loading: 'lazy', width: c.w, height: c.h, onload: () => { box.classList.add('loaded'); ctx.resize() } })
 		const box = h('div.picture', {}, img, c.source && h('span.source', {}, c.source))
 		if (c.w && c.h) box.style.aspectRatio = `${c.w} / ${Math.min(c.h, c.w * 1.6)}`
 		if (img.complete) box.classList.add('loaded')
@@ -191,7 +192,7 @@ export const KINDS = {
 
 let ready = null, number = 0, queue = Promise.resolve()
 function load() {
-	return ready ||= new Promise((ok, no) => document.head.append(h('script', { src: '/vendor/mermaid.min.js', onload: ok, onerror: () => { ready = null; no(new Error('Mermaid lädt nicht')) } })))
+	return ready ||= new Promise((ok, no) => document.head.append(h('script', { src: '/vendor/mermaid.min.js', onload: ok, onerror: () => { ready = null; no(new Error(tr('Mermaid lädt nicht'))) } })))
 }
 
 function diagram(c, box, ctx) {
@@ -204,7 +205,7 @@ async function drawDiagram(c, box, ctx) {
 		await load()
 		await document.fonts.load(`500 15px ${FONT}`).catch(() => {})
 	} catch {
-		box.replaceChildren(h('p.error', {}, 'Das Zeichenprogramm lädt nicht. Lade die Seite neu.'))
+		box.replaceChildren(h('p.error', {}, tr('Das Zeichenprogramm lädt nicht. Lade die Seite neu.')))
 		return false
 	}
 	const v = cssColor, { mermaid } = window
@@ -243,7 +244,7 @@ async function drawDiagram(c, box, ctx) {
 	} catch (e) {
 		document.getElementById(`d${id}`)?.remove()
 		const message = String(e.message || e).slice(0, 600)
-		box.replaceChildren(h('p.error', {}, 'Das Diagramm hat einen Fehler. Der Agent weiß Bescheid.'), h('pre', {}, message))
+		box.replaceChildren(h('p.error', {}, tr('Das Diagramm hat einen Fehler. Der Agent weiß Bescheid.')), h('pre', {}, message))
 		ctx.broken(c, message)
 		ctx.resize()
 		return false
@@ -333,7 +334,7 @@ const hiddenTable = (labels, rows) => h('table.sr', {}, h('tbody', {}, h('tr', {
 function chart(c) {
 	const unit = c.unit ? ` ${c.unit}` : ''
 	const labels = c.labels || c.data.map(d => d.label)
-	const rows = c.series || [{ name: c.title || 'Wert', values: c.data.map(d => d.value) }]
+	const rows = c.series || [{ name: c.title || tr('Wert'), values: c.data.map(d => d.value) }]
 	const type = c.chart || 'bar'
 	if (type === 'donut') return donut(c, unit)
 	if (type === 'bar') return bars(labels, rows, unit)
@@ -407,7 +408,7 @@ function plot(type, labels, rows, unit, wide) {
 		})
 	})
 	const box = h('div.chart.plot', {}, !one(rows) && legend(rows.map(r => r.name)), hiddenTable(labels, rows))
-	const area = h('div.plot-area', { tabindex: 0, 'aria-label': 'Werte mit den Pfeiltasten ansehen' }, svg)
+	const area = h('div.plot-area', { tabindex: 0, 'aria-label': tr('Werte mit den Pfeiltasten ansehen') }, svg)
 	box.append(area)
 	const tip = tipFor(area)
 	let at = -1
@@ -418,7 +419,7 @@ function plot(type, labels, rows, unit, wide) {
 		cross.setAttribute('x2', x(i))
 		cross.setAttribute('visibility', type === 'column' ? 'hidden' : 'visible')
 		const high = Math.max(...rows.map(r => r.values[i]).filter(v => v !== null), lo)
-		tip.show(x(i) * k, y(high) * k, labels[i], rows.map((r, j) => [tint(rows, j), one(rows) ? '' : r.name, r.values[i] === null ? 'kein Wert' : fmt(r.values[i]) + unit]))
+		tip.show(x(i) * k, y(high) * k, labels[i], rows.map((r, j) => [tint(rows, j), one(rows) ? '' : r.name, r.values[i] === null ? tr('kein Wert') : fmt(r.values[i]) + unit]))
 	}
 	const hide = () => { tip.hide(); cross.setAttribute('visibility', 'hidden'); at = -1 }
 	area.addEventListener('pointermove', e => {

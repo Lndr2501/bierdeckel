@@ -37,7 +37,8 @@ const proc = spawn(process.execPath, ['server.mjs'], { cwd: path.join(import.met
 test.after(() => { proc.kill(); voice.close() })
 
 let cookie, id, key
-const owner = (p, method = 'GET', body) => fetch(B + p, { method, headers: { cookie, 'Content-Type': 'application/json' }, body: body && JSON.stringify(body) })
+// Mia benutzt den Bierdeckel auf Deutsch wie ein deutscher Browser; Agents schicken keine Sprache und bekommen Englisch.
+const owner = (p, method = 'GET', body) => fetch(B + p, { method, headers: { cookie, 'Content-Type': 'application/json', 'Accept-Language': 'de' }, body: body && JSON.stringify(body) })
 const agent = (p, method = 'GET', body, name = 'Claude') => fetch(`${B}/api/b/${id}${p}`, { method, headers: { Authorization: `Bearer ${key}`, 'X-Agent': name }, body: body && JSON.stringify(body) })
 const json = async r => ({ status: (r = await r).status, ...(await r.json()) })
 
@@ -59,7 +60,8 @@ test('Start, Anmeldung, Brett', async () => {
 
 test('Link: Anleitung für curl, Seite für Browser', async () => {
 	const md = await (await fetch(`${B}/b/${id}?k=${key}`)).text()
-	assert.match(md, /du brainstormst hier live mit Mia/)
+	assert.match(md, /live whiteboard with Mia/)
+	assert.match(md, /in \*\*the language Mia uses\*\*/)
 	assert.match(md, /Ziel/)
 	assert.equal((await fetch(`${B}/b/${id}?k=falsch`)).status, 401)
 	assert.equal((await fetch(`${B}/b/${id}`)).status, 401)
@@ -76,8 +78,8 @@ test('Karten, Bereiche, Pfeile, Fehler', async () => {
 	const b = await json(agent('/cards', 'POST', { id: 'idee', section: 'login', text: 'Hallo', to: [{ id: a.id, label: 'löst' }] }))
 	assert.equal(b.id, 'idee')
 	assert.equal((await agent('/cards', 'POST', { id: 'idee', text: 'x' })).status, 409)
-	assert.match((await json(agent('/cards', 'POST', { kind: 'quatsch' }))).error, /eines von/)
-	assert.match((await json(agent('/cards', 'POST', { kind: 'options', title: 'x', options: ['eins'] }))).error, /mindestens 2/)
+	assert.match((await json(agent('/cards', 'POST', { kind: 'quatsch' }))).error, /one of/)
+	assert.match((await json(agent('/cards', 'POST', { kind: 'options', title: 'x', options: ['eins'] }))).error, /at least 2/)
 	const before = (await json(agent(''))).cards.length
 	assert.equal((await agent('/cards', 'POST', { text: 'x', to: 'gibtsnicht' })).status, 404)
 	const s = await json(agent(''))
@@ -102,7 +104,7 @@ test('Nur der Mensch entscheidet, Agent bekommt es über wait', async () => {
 	assert.deepEqual(w.events.map(e => [e.by, e.type, e.text]), [['Mia', 'decide', 'B']])
 	assert.ok(w.seq > seq)
 	assert.equal((await json(agent(`/wait?since=${w.seq}&timeout=0`))).events.length, 0)
-	assert.match(await (await agent('/text')).text(), /ENTSCHIEDEN von Mia/)
+	assert.match(await (await agent('/text')).text(), /DECIDED by Mia/)
 })
 
 test('Agent kann sich nicht als Mia ausgeben', async () => {
@@ -222,7 +224,7 @@ test('Zustand des Agents: wartet, liest, fertig, übersteht das Warten im Hinter
 	await waiting
 	const p = await of('Zoe')
 	assert.deepEqual([p.doing, p.heard, p.listening], ['read', true, 0])
-	assert.match((await json(agent(`/wait?timeout=1`, 'GET', undefined, 'Zoe'))).hint, /keine Frage offen.*\/done/)
+	assert.match((await json(agent(`/wait?timeout=1`, 'GET', undefined, 'Zoe'))).hint, /none of your questions is open.*\/done/)
 	assert.equal((await of('Zoe')).doing, 'pause')
 	assert.match((await json(agent('/say', 'POST', { text: 'Passt so.' }, 'Zoe'))).hint, /\/done/)
 	const still = json(agent('/wait?timeout=1', 'GET', undefined, 'Zoe'))
@@ -234,7 +236,7 @@ test('Zustand des Agents: wartet, liest, fertig, übersteht das Warten im Hinter
 })
 
 test('stateOf: nur wer etwas tut, arbeitet', async () => {
-	const { stateOf } = await import('data:text/javascript,' + encodeURIComponent((await readFile(new URL('../public/util.js', import.meta.url), 'utf8')).match(/let skew = 0[\s\S]*?\n}\n/)[0] + 'const ago = () => "früher"'))
+	const { stateOf } = await import('data:text/javascript,' + encodeURIComponent((await readFile(new URL('../public/util.js', import.meta.url), 'utf8')).match(/let skew = 0[\s\S]*?\n}\n/)[0] + 'const ago = () => "früher"; const t = (s, v) => v ? s.replace(/\\{(\\w+)\\}/g, (m, k) => v[k]) : s'))
 	const at = (doing, seconds, more) => stateOf({ doing, last: Date.now() - seconds * 1000, listening: 0, ...more }, more?.asks).text
 	assert.equal(at('think', 100), 'arbeitet')
 	assert.equal(at('say', 30), 'macht gerade nichts')
@@ -397,7 +399,7 @@ test('Gäste: eigener Link mit Namen, Rechten und Ablauf', async () => {
 	db.close()
 	const late = await json(eva.web(''))
 	assert.equal(late.status, 401)
-	assert.match(late.error, /abgelaufen/)
+	assert.match(late.error, /expired/)
 	assert.equal((await call(eva.k, '/say', 'POST', { text: 'x' })).status, 401)
 	const list = (await json(owner(`/api/b/${id}/shares`))).shares
 	assert.deepEqual(list.map(x => [x.name, x.ended]), [['Max', false], ['Eva', true], ['Ada', false]])
@@ -489,12 +491,12 @@ test('Tabellen: Formeln, Zellen ändern, Zeilen anhängen, Text für Agents', as
 	t = await json(agent(`/cards/${made.id}`))
 	assert.equal(t.rows.length, 6)
 	assert.equal(t.rows[0][1], 2)
-	for (const [bad, why] of [[{ cells: { Z1: 1 } }, /gibt es nicht/], [{ cells: { A1: {} } }, /Zelle A1/], [{ cells: { A1001: 1 } }, /1000/], [{ columns: [] }, /mindestens eine Spalte/], [{ rows: [[1, 2, 3, 4, 5, 6]] }, /6 Werte/], [{ columns: [{ name: 'x', type: 'farbe' }] }, /type/]])
+	for (const [bad, why] of [[{ cells: { Z1: 1 } }, /does not exist/], [{ cells: { A1: {} } }, /A1/], [{ cells: { A1001: 1 } }, /1000/], [{ columns: [] }, /at least one column/], [{ rows: [[1, 2, 3, 4, 5, 6]] }, /6 values/], [{ columns: [{ name: 'x', type: 'farbe' }] }, /type/]])
 		assert.match((await json(agent(`/cards/${made.id}`, 'PATCH', bad))).error, why)
 	const text = await (await agent('/text')).text()
-	assert.match(text, /\| 1 \| Dichtung \| 2 \| 89,90.CHF \| 179,80.€ \| FALSCH \|/)
-	assert.match(text, /\| Summe \| +\| 15 \|/)
-	assert.match(text, /Formeln: D1 =B1\*C1/)
+	assert.match(text, /\| 1 \| Dichtung \| 2 \| 89,90.CHF \| 179,80.€ \| false \|/)
+	assert.match(text, /\| Sum \| +\| 15 \|/)
+	assert.match(text, /Formulas: D1 =B1\*C1/)
 	// Spalten ohne Art: das Brett rät
 	const guess = await json(agent('/cards', 'POST', { kind: 'sheet', title: 'Geraten', columns: ['Name', 'Preis', 'Anteil', 'Datum'], rows: [['a', '1.200,00 €', '10 %', '01.12.2026'], ['b', 30, '5%', '2026-12-02']] }))
 	assert.deepEqual((await json(agent(`/cards/${guess.id}`))).columns.map(c => c.type), ['text', 'money', 'percent', 'date'])
@@ -512,7 +514,9 @@ test('Formeln: wie in Excel, sicher und mit Grenzen', async () => {
 	assert.equal(moveFormula('=A1+$B$2+SUM(C1:C2)', 1, 1), '=B2+$B$2+SUM(D2:D3)')
 	assert.equal(readNumber('1.234,50 €').value, 1234.5)
 	assert.equal(readNumber('12 %').value, 0.12)
-	assert.match(show(0.125, { type: 'percent' }), /^12,5\s%$/)
+	assert.match(show(0.125, { type: 'percent' }, false, 'de'), /^12,5\s%$/)
+	assert.equal(show(0.125, { type: 'percent' }, false, 'en'), '12.5%')
+	assert.equal(show(true, { type: 'text' }, false, 'de'), 'WAHR')
 	// Eine Tabelle voller Formeln über ganze Spalten bleibt schnell und meldet den Aufwand.
 	const cols = Array.from({ length: 30 }, () => num)
 	const t0 = Date.now()
@@ -578,7 +582,7 @@ test('Konten: Registrierung mit Schlüssel, Teilen an @Namen, Sperren', async ()
 	assert.equal((await json(call(`/api/b/${id}/cards/${card.id}`, 'GET', null, maxCookie))).by, 'Max Muster')
 	const no = await json(call(`/api/b/${id}`, 'PATCH', { title: 'Meins' }, maxCookie))
 	assert.equal(no.status, 403)
-	assert.match(no.error, /nur Mia/)
+	assert.match(no.error, /Only Mia/)
 	// Sein Agent bekommt seine Rechte und seinen Namen dazu.
 	const k = new URL(snap.link).searchParams.get('k')
 	const md = await (await fetch(`${B}/b/${id}?k=${k}`, { headers: { 'X-Agent': 'Claude' } })).text()
@@ -640,27 +644,170 @@ test('Laut denken: reiner Text, Anführungszeichen, zu lang wird gekürzt statt 
 	const send = (p, body, type) => fetch(`${B}/api/b/${b.id}${p}`, { method: 'POST', headers: { Authorization: `Bearer ${k}`, 'X-Agent': 'Claude', ...(type ? { 'Content-Type': type } : {}) }, body })
 	const last = async () => (await json(owner(`/api/b/${b.id}`))).events.filter(e => e.type === 'think').at(-1)
 	const nasty = `Er sagt "geht's?" und\nich überlege: {a: 1}`
-	assert.equal((await send('/think', nasty)).status, 200)
+	assert.equal((await send('/status', nasty)).status, 200)
 	assert.equal((await last()).text, `Er sagt "geht's?" und ich überlege: {a: 1}`)
-	assert.equal((await send('/think', '{"text":"als JSON"}', 'application/json')).status, 200)
+	assert.equal((await send('/status', '{"text":"als JSON"}', 'application/json')).status, 200)
 	assert.equal((await last()).text, 'als JSON')
-	assert.equal((await send('/think', '{ kein JSON, aber Text', 'text/plain')).status, 200)
-	const long = await json(send('/think', 'Ich überlege sehr lange. '.repeat(80)))
+	assert.equal((await send('/status', '{ kein JSON, aber Text', 'text/plain')).status, 200)
+	const long = await json(send('/status', 'Ich überlege sehr lange. '.repeat(80)))
 	assert.equal(long.status, 200)
-	assert.match(long.hint, /gekürzt/)
+	assert.match(long.hint, /Cut to 300/)
 	const t = await last()
 	assert.equal([...t.text].length, 300)
 	assert.ok(t.text.endsWith('…'))
 	const card = await json(send('/cards', JSON.stringify({ kind: 'note', text: 'x' }), 'application/json'))
-	assert.equal((await send(`/think?card=${card.id}`, 'Schau hier')).status, 200)
+	assert.equal((await send(`/status?card=${card.id}`, 'Schau hier')).status, 200)
 	assert.equal((await last()).card, card.id)
 	assert.equal((await send('/say', 'Nachricht mit "Zitat"')).status, 200)
+	assert.equal((await send(`/cards/${card.id}/comments`, 'Antwort mit "Zitat" und Apostroph\'s')).status, 200)
+	assert.equal((await json(owner(`/api/b/${b.id}/cards/${card.id}`))).comments[0].text, 'Antwort mit "Zitat" und Apostroph\'s')
 	assert.equal((await send('/think', '{"text": "kaputt "zitiert""}', 'application/x-www-form-urlencoded')).status, 400, 'kaputtes JSON wie von curl -d bleibt ein Fehler')
 
 	// Der Befehl aus der Anleitung läuft in einer echten Shell, auch mit Apostrophen und Anführungszeichen.
 	const md = await (await fetch(`${B}/b/${b.id}?k=${k}`)).text()
-	const cmd = md.match(/```bash\n(curl[^\n]*\/think[^`]*?)```/)[1].replace(/<<'EOF'\n[\s\S]*?\nEOF/, `<<'EOF'\nDas geht's "wirklich" – auch mit $HOME und \`Backticks\`\nEOF`)
+	const cmd = md.match(/```bash\n(curl[^\n]*\/status[^`]*?)```/)[1].replace(/<<'EOF'\n[\s\S]*?\nEOF/, `<<'EOF'\nDas geht's "wirklich" – auch mit $HOME und \`Backticks\`\nEOF`)
 	const { execFileSync } = await import('node:child_process')
 	assert.match(execFileSync('bash', ['-c', cmd]).toString(), /"ok":true/)
 	assert.equal((await last()).text, 'Das geht\'s "wirklich" – auch mit $HOME und `Backticks`')
+	assert.equal((await last()).by, 'Agent', 'nicht ersetzter Platzhalter heißt Agent')
+	assert.doesNotMatch(md, /think|reasoning|thought/i, 'Anleitung fragt nie nach Gedankengängen (Safeguards brechen sonst ab)')
+})
+
+test('Sprachen: Agents Englisch, Browser in ihrer Sprache, Inhalte in der Sprache des Besitzers', async () => {
+	const at = (p, lang, more = {}) => fetch(B + p, { ...more, headers: { ...(lang ? { 'Accept-Language': lang } : {}), 'Content-Type': 'application/json', ...more.headers } })
+	// Fehlermeldungen: ohne Sprache englisch, mit Deutsch zuerst deutsch, Platzhalter in beiden.
+	assert.equal((await json(at('/api/b/0000000000', null))).error, 'This board does not exist (anymore)')
+	assert.equal((await json(at('/api/b/0000000000', 'de-CH,de;q=0.9,en;q=0.8'))).error, 'Dieses Brett gibt es nicht (mehr)')
+	assert.equal((await json(at('/api/b/0000000000', 'fr-FR,de;q=0.9'))).error, 'This board does not exist (anymore)')
+	const bad = { method: 'POST', headers: { Authorization: `Bearer ${key}`, 'X-Agent': 'Claude' }, body: JSON.stringify({ kind: 'quatsch' }) }
+	assert.match((await json(at(`/api/b/${id}/cards`, null, bad))).error, /^"kind" is one of: note, /)
+	assert.match((await json(at(`/api/b/${id}/cards`, 'de', bad))).error, /^"kind" ist eines von: note, /)
+	const many = { ...bad, body: JSON.stringify([{ kind: 'note', text: 'ok' }, { kind: 'quatsch' }]) }
+	assert.match((await json(at(`/api/b/${id}/cards`, 'de', many))).error, /^Karte 2: "kind" ist eines von: .*\. Schon angelegt: /)
+	// Ein Konto, das Englisch benutzt: Standardinhalte englisch, Tabellen im englischen Format, Hinweis in der Anleitung.
+	const name = `en_${Date.now() % 100000}`
+	const inv = await json(owner('/api/admin/invites', 'POST', { note: 'en' }))
+	const reg = await at('/api/register', 'en-GB', { method: 'POST', body: JSON.stringify({ invite: inv.code, handle: name, password: 'english-pass' }) })
+	assert.equal(reg.status, 201)
+	const c = reg.headers.get('set-cookie').split(';')[0]
+	const mine = p => at(p, 'en', { headers: { cookie: c } })
+	const b = await json(at('/api/boards', 'en', { method: 'POST', headers: { cookie: c }, body: JSON.stringify({ title: 'Garden' }) }))
+	const k = new URL(b.link).searchParams.get('k')
+	const post = (p, body) => json(at(`/api/b/${b.id}${p}`, null, { method: 'POST', headers: { Authorization: `Bearer ${k}`, 'X-Agent': 'Claude' }, body: JSON.stringify(body) }))
+	await post('/cards', { kind: 'note', text: 'Plant tomatoes' })
+	await post('/cards', { kind: 'table', title: 'Costs', columns: [{ name: 'Price', type: 'money', currency: 'EUR' }], rows: [[1234.5]] })
+	const snap = await json(mine(`/api/b/${b.id}`))
+	assert.deepEqual(snap.sections.map(x => x.title), ['Ideas'])
+	const guide = await (await fetch(`${B}/b/${b.id}?k=${k}`)).text()
+	assert.match(guide, /otherwise English \(the language of /)
+	assert.match(guide, /€1,234\.50/)
+	const copy = await json(at(`/api/boards/${b.id}/copy`, 'en', { method: 'POST', headers: { cookie: c } }))
+	assert.equal((await json(mine(`/api/b/${copy.id}`))).board.title, 'Garden (copy)')
+	// Mias Brett bleibt deutsch.
+	const de = await (await fetch(`${B}/b/${id}?k=${key}`)).text()
+	assert.match(de, /otherwise German \(the language of Mia's interface\)/)
+})
+
+test('Öffentliche Bretter: jeder schaut zu, keiner schreibt, kein Schlüssel wird sichtbar', async () => {
+	const anon = (p, more = {}) => fetch(B + p, more)
+	const b = await json(owner('/api/boards', 'POST', { title: 'Öffentlich' }))
+	const k = new URL(b.link).searchParams.get('k')
+	await json(fetch(`${B}/api/b/${b.id}/cards`, { method: 'POST', headers: { Authorization: `Bearer ${k}`, 'X-Agent': 'Claude', 'Content-Type': 'application/json' }, body: JSON.stringify({ kind: 'note', text: 'Hallo Welt' }) }))
+	assert.equal((await anon(`/api/b/${b.id}`)).status, 401, 'privat ist der Normalfall')
+	// Nur der Besitzer schaltet um, nicht sein Agent.
+	assert.equal((await fetch(`${B}/api/b/${b.id}`, { method: 'PATCH', headers: { Authorization: `Bearer ${k}` }, body: '{"public":true}' })).status, 403)
+	assert.equal((await owner(`/api/b/${b.id}`, 'PATCH', { public: 'ja' })).status, 400)
+	assert.equal((await json(owner(`/api/b/${b.id}`, 'PATCH', { public: true }))).public, 'view')
+	assert.equal((await json(owner('/api/boards'))).boards.find(x => x.id === b.id).public, 'view')
+
+	const snap = await json(anon(`/api/b/${b.id}`))
+	assert.equal(snap.status, 200)
+	assert.deepEqual([snap.me, snap.role, snap.visitor, snap.owner, snap.board.public, snap.voices], ['Besuch', 'view', true, false, 'view', []])
+	assert.equal(snap.link, `${B}/b/${b.id}`)
+	assert.ok(!JSON.stringify(snap).includes(k), 'der Brett-Schlüssel steht nirgends drin')
+	assert.equal(snap.cards[0].text, 'Hallo Welt')
+	assert.equal((await anon(`/api/b/${b.id}/cards`, { method: 'POST', body: '{"kind":"note","text":"x"}' })).status, 403)
+	assert.equal((await anon(`/api/b/${b.id}/say`, { method: 'POST', headers: { 'X-Agent': 'Fremd' }, body: 'Hallo' })).status, 403)
+	assert.equal((await anon(`/api/b/${b.id}`, { method: 'PATCH', body: '{"public":false}' })).status, 403)
+	assert.equal((await anon(`/api/b/${b.id}/voice?sample=1`)).status, 403)
+	assert.equal((await anon(`/api/b/${b.id}/shares`)).status, 403)
+	// Ein falscher Schlüssel bleibt ein Fehler, auch auf öffentlichen Brettern.
+	assert.equal((await anon(`/api/b/${b.id}?k=falsch`)).status, 401)
+
+	// Fremde Agents lesen ohne Schlüssel und tauchen nicht als Anwesende auf.
+	const md = await (await anon(`/b/${b.id}`, { headers: { 'X-Agent': 'Fremd' } })).text()
+	assert.match(md, /This board is \*\*public\*\*/)
+	assert.match(md, /Hallo Welt/)
+	assert.ok(!md.includes(k) && !md.includes('Bearer'), 'kein Schlüssel in der Anleitung')
+	assert.equal((await anon(`/api/b/${b.id}/text`, { headers: { 'X-Agent': 'Fremd' } })).status, 200)
+	assert.ok(!('Fremd' in (await json(owner(`/api/b/${b.id}`))).presence))
+
+	const pageRes = await anon(`/b/${b.id}`, { headers: { Accept: 'text/html' } })
+	assert.equal(pageRes.headers.get('x-robots-tag'), 'noindex, nofollow')
+	assert.match(await pageRes.text(), new RegExp(`/b/${b.id}\\?format=md`))
+
+	// Wieder privat: Besuch ist sofort draußen.
+	const waiting = anon(`/api/b/${b.id}/wait?since=${snap.seq}&timeout=20`)
+	await new Promise(r => setTimeout(r, 100))
+	await owner(`/api/b/${b.id}`, 'PATCH', { public: false })
+	assert.equal((await waiting).status, 401)
+	assert.equal((await anon(`/api/b/${b.id}`)).status, 401)
+	// Gelöscht, während es öffentlich ist: weg für alle.
+	await owner(`/api/b/${b.id}`, 'PATCH', { public: true })
+	assert.equal((await anon(`/api/b/${b.id}`)).status, 200)
+	await owner(`/api/b/${b.id}`, 'DELETE')
+	assert.equal((await anon(`/api/b/${b.id}`)).status, 404)
+	assert.equal((await anon(`/b/${b.id}`, { headers: { Accept: 'text/html' } })).headers.get('x-robots-tag'), 'noindex, nofollow')
+})
+
+test('Öffentlich mitmachen: Namen geben, eigener Zugang, Besitzer behält die Hand drauf', async () => {
+	const anon = (p, more = {}) => fetch(B + p, more)
+	const as = (ck, p, method = 'GET', body) => fetch(B + p, { method, headers: { cookie: ck, 'Content-Type': 'application/json' }, body: body && JSON.stringify(body) })
+	const b = await json(owner('/api/boards', 'POST', { title: 'Mitmachen' })), A = `/api/b/${b.id}`
+	const mine = await json(owner(`${A}/cards`, 'POST', { kind: 'note', text: 'Von Mia' }))
+	assert.equal((await anon(`${A}/join`, { method: 'POST', body: '{"name":"Lea"}' })).status, 401, 'privat: kein Mitmachen')
+	await owner(A, 'PATCH', { public: 'view' })
+	assert.equal((await anon(`${A}/join`, { method: 'POST', body: '{"name":"Lea"}' })).status, 403, 'nur ansehen: kein Mitmachen')
+	assert.equal((await json(owner(A, 'PATCH', { public: 'work' }))).public, 'work')
+	assert.equal((await json(anon(A))).join, 'work')
+	assert.match(await (await anon(`/b/${b.id}`, { headers: { 'X-Agent': 'Fremd' } })).text(), /\/join/)
+	for (const name of ['Mia', 'besuch', 'Agent', '']) assert.ok([400, 409].includes((await anon(`${A}/join`, { method: 'POST', body: JSON.stringify({ name }) })).status), name)
+
+	const r = await anon(`${A}/join`, { method: 'POST', body: '{"name":"Lea"}' })
+	assert.equal(r.status, 201)
+	const lea = r.headers.get('set-cookie').split(';')[0], joined = await r.json()
+	assert.match(joined.link, /\?k=/)
+	assert.equal((await anon(`${A}/join`, { method: 'POST', body: '{"name":"lea"}' })).status, 409, 'Name schon vergeben')
+	const snap = await json(as(lea, A))
+	assert.deepEqual([snap.me, snap.role, snap.joined, snap.visitor, snap.voices], ['Lea', 'work', true, undefined, []])
+	const card = await json(as(lea, `${A}/cards`, 'POST', { kind: 'note', text: 'Von Lea' }))
+	assert.equal(card.status, 201)
+	assert.equal((await as(lea, `${A}/cards/${mine.id}`, 'DELETE')).status, 403, 'Fremdes bleibt tabu')
+	assert.equal((await as(lea, `${A}/voice?sample=1`)).status, 403)
+	const list = (await json(owner(`${A}/shares`))).shares
+	assert.deepEqual(list.map(x => [x.name, x.role, x.open]), [['Lea', 'work', true]])
+	// Ihr Agent nimmt ihren Link.
+	const k = new URL(joined.link).searchParams.get('k')
+	assert.equal((await fetch(`${B}${A}/cards`, { method: 'POST', headers: { Authorization: `Bearer ${k}`, 'X-Agent': 'Claude', 'Content-Type': 'application/json' }, body: '{"kind":"note","text":"Leas Agent"}' })).status, 201)
+
+	// Rechte folgen der Einstellung des Bretts.
+	await owner(A, 'PATCH', { public: 'talk' })
+	assert.equal((await json(as(lea, A))).role, 'talk')
+	assert.equal((await as(lea, `${A}/cards`, 'POST', { kind: 'note', text: 'x' })).status, 403)
+	assert.equal((await as(lea, `${A}/cards/${mine.id}/comments`, 'POST', { text: 'Gute Idee' })).status, 200)
+	await owner(A, 'PATCH', { public: false })
+	assert.equal((await as(lea, A)).status, 401, 'privat: Selbst-Zugänge ruhen')
+	assert.equal((await fetch(`${B}${A}`, { headers: { Authorization: `Bearer ${k}` } })).status, 401)
+	await owner(A, 'PATCH', { public: 'work' })
+	assert.equal((await json(as(lea, A))).role, 'work', 'wieder öffentlich: wieder dabei')
+	// Der Besitzer nimmt einzelnen den Zugang.
+	await owner(`${A}/shares/${list[0].id}`, 'DELETE')
+	const back = await json(as(lea, A))
+	assert.deepEqual([back.me, back.role, back.visitor], ['Besuch', 'view', true], 'entfernt: nur noch Besuch')
+
+	// Gegen Fluten: zehn neue Zugänge pro Stunde und Adresse.
+	let last
+	for (let i = 0; i < 12 && last !== 429; i++) last = (await anon(`${A}/join`, { method: 'POST', body: JSON.stringify({ name: `Flut ${i}` }) })).status
+	assert.equal(last, 429)
+	await owner(A, 'DELETE')
 })

@@ -1,5 +1,6 @@
 import { h, icon, iconButton, api, ago, attempt, copy, dialog, toast, penStyle, mark, stateOf, isBusy, isHere, syncClock, themeButton } from './util.js'
 import { openSearch, onSearchKey } from './search.js'
+import { t, plural, LOCALE, lang, langChoice, setLang } from './i18n.js'
 
 const app = document.getElementById('app')
 const match = location.pathname.match(/^\/b\/([a-f0-9]+)$/)
@@ -12,7 +13,7 @@ let invited = params.get('einladung')
 if (hadKey || invited !== null) history.replaceState(null, '', location.pathname)
 
 const lonely = (title, text, action) => h('main.lonely', {}, h('h1', {}, title), h('p', {}, text), action)
-const home = () => h('a.btn', { href: '/' }, 'Zu allen Brettern')
+const home = () => h('a.btn', { href: '/' }, t('Zu allen Brettern'))
 start()
 
 async function start() {
@@ -27,10 +28,10 @@ async function start() {
 			register(code)
 		} else await overview()
 	} catch (e) {
-		if (e.status === 401 && match && (e.ended || hadKey)) app.replaceChildren(lonely('Dieser Link gilt nicht mehr', e.ended ? e.message : 'Bitte um einen neuen Link.', h('button.text-btn', { type: 'button', onclick: login }, 'Ich habe ein Konto')))
+		if (e.status === 401 && match && (e.ended || hadKey)) app.replaceChildren(lonely(t('Dieser Link gilt nicht mehr'), e.ended ? e.message : t('Bitte um einen neuen Link.'), h('button.text-btn', { type: 'button', onclick: login }, t('Ich habe ein Konto'))))
 		else if (e.status === 401) login()
-		else if (e.status === 403 && match) app.replaceChildren(lonely('Kein Zugang', e.message, home()))
-		else app.replaceChildren(lonely(e.status === 404 ? 'Dieses Brett gibt es nicht mehr' : 'Der Bierdeckel ist nicht erreichbar', e.message, home()))
+		else if (e.status === 403 && match) app.replaceChildren(lonely(t('Kein Zugang'), e.message, home()))
+		else app.replaceChildren(lonely(e.status === 404 ? t('Dieses Brett gibt es nicht mehr') : t('Der Bierdeckel ist nicht erreichbar'), e.message, home()))
 	}
 }
 
@@ -46,7 +47,7 @@ function entry(title, fields, button, onsubmit, below) {
 			try {
 				await onsubmit()
 			} catch (err) {
-				note.textContent = err instanceof TypeError ? 'Keine Verbindung zum Server' : err.message
+				note.textContent = err instanceof TypeError ? t('Keine Verbindung zum Server') : err.message
 			}
 		},
 	}, h('img', { src: '/icon.svg', width: 48, height: 48, alt: '' }), h('h1', {}, title), fields, note, h('button.btn.primary', {}, button), below)
@@ -58,7 +59,7 @@ async function login() {
 	const inst = await api('/api/instance').catch(() => ({}))
 	const handle = handleInput('handle')
 	const field = h('input', { type: 'password', id: 'pw', name: 'password', autocomplete: 'current-password', required: true })
-	entry('Bierdeckel', [h('label', { for: 'handle' }, '@Name'), handle, h('label', { for: 'pw' }, 'Passwort'), field], 'Anmelden', async () => {
+	entry('Bierdeckel', [h('label', { for: 'handle' }, '@Name'), handle, h('label', { for: 'pw' }, t('Passwort')), field], t('Anmelden'), async () => {
 		try {
 			await api('/api/login', 'POST', { handle: atless(handle.value), password: field.value })
 		} catch (e) {
@@ -67,27 +68,27 @@ async function login() {
 		}
 		app.replaceChildren()
 		start()
-	}, h('button.text-btn', { type: 'button', onclick: () => register('') }, inst.registration === 'public' ? 'Neu hier? Konto anlegen' : 'Ich habe einen Registrierungsschlüssel'))
+	}, h('button.text-btn', { type: 'button', onclick: () => register('') }, inst.registration === 'public' ? t('Neu hier? Konto anlegen') : t('Ich habe einen Registrierungsschlüssel')))
 }
 
 async function register(code) {
 	const inst = await api('/api/instance').catch(() => ({}))
 	const open = inst.registration === 'public'
 	const key = h('input.mono', { id: 'reg-key', value: code, required: true, autocomplete: 'off', spellcheck: false })
-	const handle = handleInput('reg-handle', { placeholder: '@maxmuster', autocomplete: 'off' })
-	const name = h('input', { id: 'reg-name', maxlength: 30, autocomplete: 'name', placeholder: 'Max Muster' })
+	const handle = handleInput('reg-handle', { placeholder: t('@maxmuster'), autocomplete: 'off' })
+	const name = h('input', { id: 'reg-name', maxlength: 30, autocomplete: 'name', placeholder: t('Max Muster') })
 	const pw = h('input', { id: 'reg-pw', type: 'password', minlength: 8, maxlength: 200, required: true, autocomplete: 'new-password' })
-	entry('Konto anlegen', [
-		open ? null : [h('label', { for: 'reg-key' }, 'Registrierungsschlüssel'), key, h('p.hint', {}, 'Bekommst du von der Person, die diesen Bierdeckel betreibt.')],
-		h('label', { for: 'reg-handle' }, '@Name'), handle, h('p.hint', {}, 'Damit finden dich andere. 2 bis 24 Zeichen aus a bis z, 0 bis 9 und _. Bleibt fest.'),
-		h('label', { for: 'reg-name' }, 'Name'), name, h('p.hint', {}, 'So stehst du auf den Brettern. Darf leer bleiben.'),
-		h('label', { for: 'reg-pw' }, 'Passwort'), pw, h('p.hint', {}, 'Mindestens 8 Zeichen.'),
-	], 'Konto anlegen', async () => {
+	entry(t('Konto anlegen'), [
+		open ? null : [h('label', { for: 'reg-key' }, t('Registrierungsschlüssel')), key, h('p.hint', {}, t('Bekommst du von der Person, die diesen Bierdeckel betreibt.'))],
+		h('label', { for: 'reg-handle' }, '@Name'), handle, h('p.hint', {}, t('Damit finden dich andere. 2 bis 24 Zeichen aus a bis z, 0 bis 9 und _. Bleibt fest.')),
+		h('label', { for: 'reg-name' }, t('Name')), name, h('p.hint', {}, t('So stehst du auf den Brettern. Darf leer bleiben.')),
+		h('label', { for: 'reg-pw' }, t('Passwort')), pw, h('p.hint', {}, t('Mindestens 8 Zeichen.')),
+	], t('Konto anlegen'), async () => {
 		const out = await api('/api/register', 'POST', { invite: open ? '' : key.value.trim(), handle: atless(handle.value), name: name.value, password: pw.value })
 		app.replaceChildren()
 		await start()
-		toast(`Willkommen, @${out.user.handle}`)
-	}, h('button.text-btn', { type: 'button', onclick: login }, 'Ich habe schon ein Konto'))
+		toast(t('Willkommen, @{handle}', { handle: out.user.handle }))
+	}, h('button.text-btn', { type: 'button', onclick: login }, t('Ich habe schon ein Konto')))
 	// Steht der Schlüssel schon da, geht es mit dem Namen weiter.
 	if (code) handle.focus()
 }
@@ -95,7 +96,7 @@ async function register(code) {
 async function overview() {
 	let data = await api('/api/boards')
 	const grid = h('div.tiles'), sharedGrid = h('div.tiles')
-	const sharedHead = h('h2.shelf', {}, 'Mit dir geteilt')
+	const sharedHead = h('h2.shelf', {}, t('Mit dir geteilt'))
 	// Nur beim ersten Mal hereinschweben, danach still aktualisieren.
 	let first = true
 	const fill = (el, boards, shared) => {
@@ -105,7 +106,7 @@ async function overview() {
 	}
 	const draw = () => {
 		fill(grid, data.boards, false)
-		if (!data.boards.length) grid.append(h('p.empty', {}, data.shared.length ? 'Noch kein eigenes Brett.' : 'Noch kein Brett. Leg eins an und gib den Link deinem Agent.'))
+		if (!data.boards.length) grid.append(h('p.empty', {}, data.shared.length ? t('Noch kein eigenes Brett.') : t('Noch kein Brett. Leg eins an und gib den Link deinem Agent.')))
 		fill(sharedGrid, data.shared, true)
 		sharedHead.hidden = sharedGrid.hidden = !data.shared.length
 		first = false
@@ -117,10 +118,10 @@ async function overview() {
 	setInterval(() => { if (stateLine() !== states) draw() }, 5000)
 	const who = h('span', {}, `@${data.me.handle}`)
 	app.replaceChildren(
-		h('header.top', {}, h('a.brand', { href: '/' }, h('img', { src: '/icon.svg', width: 28, height: 28, alt: '' }), 'Bierdeckel'), h('span.grow'), iconButton('search', 'Suchen (Strg K)', () => openSearch()), themeButton(),
-			data.me.admin ? iconButton('users', 'Verwaltung: Konten und Registrierung', () => adminPanel(data.me)) : null,
-			h('button.btn', { type: 'button', title: 'Dein Konto und der Link für alle Bretter', onclick: () => account(data, who) }, icon('user'), who),
-			h('button.btn.primary', { type: 'button', onclick: newBoard }, icon('plus'), h('span', {}, 'Neues Brett'))),
+		h('header.top', {}, h('a.brand', { href: '/' }, h('img', { src: '/icon.svg', width: 28, height: 28, alt: '' }), 'Bierdeckel'), h('span.grow'), iconButton('search', t('Suchen (Strg K)'), () => openSearch()), themeButton(),
+			data.me.admin ? iconButton('users', t('Verwaltung: Konten und Registrierung'), () => adminPanel(data.me)) : null,
+			h('button.btn', { type: 'button', title: t('Dein Konto und der Link für alle Bretter'), onclick: () => account(data, who) }, icon('user'), who),
+			h('button.btn.primary', { type: 'button', onclick: newBoard }, icon('plus'), h('span', {}, t('Neues Brett')))),
 		h('main.overview', {}, grid, sharedHead, sharedGrid))
 	draw()
 	onSearchKey(() => openSearch())
@@ -172,26 +173,26 @@ function tile(b, i, shared) {
 	const here = b.agents.map(a => ({ ...a, state: stateOf(a, a.asks) })).filter(a => isHere(a.state.key))
 	return h('article.tile', { style: { '--i': i } },
 		h('a.tile-link', { href: `/b/${b.id}`, 'aria-label': b.title }),
-		h('div.mini', { 'aria-hidden': 'true', style: { '--lanes': Math.max(2, lanes.length) } }, lanes.length ? lanes.map(l => h('div.mini-lane', {}, l.map(s => h('div.mini-section', {}, s.cards.map(c => miniCard(b, c)))))) : h('span', {}, b.cards ? '' : 'Noch leer')),
+		h('div.mini', { 'aria-hidden': 'true', style: { '--lanes': Math.max(2, lanes.length) } }, lanes.length ? lanes.map(l => h('div.mini-lane', {}, l.map(s => h('div.mini-section', {}, s.cards.map(c => miniCard(b, c)))))) : h('span', {}, b.cards ? '' : t('Noch leer'))),
 		h('div.tile-text', {},
 			h('h2', {}, b.title),
-			h('p.tile-meta', {}, shared ? `von @${b.host.handle} · ${ROLE_NAMES[b.role]} · ` : '', b.cards === 1 ? '1 Karte' : `${b.cards} Karten`, ' · ', ago(b.updated)),
+			h('p.tile-meta', {}, shared ? `${t('von @{handle}', { handle: b.host.handle })} · ${ROLE_NAMES[b.role]} · ` : '', b.public ? `${t('öffentlich')} · ` : '', plural(b.cards, '1 Karte', '{n} Karten'), ' · ', ago(b.updated)),
 			h('div.tile-foot', {},
-				b.open && !shared ? h('span.asks', {}, b.open === 1 ? '1 Frage wartet auf dich' : `${b.open} Fragen warten auf dich`) : null,
+				b.open && !shared ? h('span.asks', {}, plural(b.open, '1 Frage wartet auf dich', '{n} Fragen warten auf dich')) : null,
 				here.map(a => h('span.agent', { style: penStyle(a.color) }, mark(a.color, isBusy(a.state.key)), `${a.name} ${a.state.text}`)))),
-		shared ? null : h('div.tile-more', {}, iconButton('copy', `„${b.title}“ kopieren`, () => attempt(async () => {
+		shared ? null : h('div.tile-more', {}, iconButton('copy', t('„{title}“ kopieren', { title: b.title }), () => attempt(async () => {
 			await api(`/api/boards/${b.id}/copy`, 'POST')
-			toast(`„${b.title}“ kopiert`)
-		})), iconButton('trash-2', `„${b.title}“ löschen`, () => attempt(async () => {
+			toast(t('„{title}“ kopiert', { title: b.title }))
+		})), iconButton('trash-2', t('„{title}“ löschen', { title: b.title }), () => attempt(async () => {
 			await api(`/api/b/${b.id}`, 'DELETE')
-			toast(`„${b.title}“ gelöscht`, { label: 'Rückgängig', run: () => attempt(() => api(`/api/boards/${b.id}/restore`, 'POST')) })
+			toast(t('„{title}“ gelöscht', { title: b.title }), { label: t('Rückgängig'), run: () => attempt(() => api(`/api/boards/${b.id}/restore`, 'POST')) })
 		}))))
 }
 
 function newBoard() {
-	const title = h('input', { id: 'nb-title', required: true, maxlength: 120, placeholder: 'Zum Beispiel: Balkon neu machen', autocomplete: 'off' })
-	const goal = h('textarea', { id: 'nb-goal', rows: 4, maxlength: 4000, placeholder: 'Was soll am Ende klar sein? Was weißt du schon?' })
-	const d = dialog('Neues Brett', h('form', {
+	const title = h('input', { id: 'nb-title', required: true, maxlength: 120, placeholder: t('Zum Beispiel: Balkon neu machen'), autocomplete: 'off' })
+	const goal = h('textarea', { id: 'nb-goal', rows: 4, maxlength: 4000, placeholder: t('Was soll am Ende klar sein? Was weißt du schon?') })
+	const d = dialog(t('Neues Brett'), h('form', {
 		onsubmit: e => {
 			e.preventDefault()
 			attempt(async () => {
@@ -199,17 +200,17 @@ function newBoard() {
 				location.href = `/b/${b.id}`
 			})
 		},
-	}, h('label', { for: 'nb-title' }, 'Titel'), title, h('label', { for: 'nb-goal' }, 'Worum geht es?'), h('p.hint', {}, 'Das liest dein Agent als Auftrag. Darf leer bleiben.'), goal,
-	h('footer', {}, h('button.btn', { type: 'button', onclick: () => d.close() }, 'Abbrechen'), h('button.btn.primary', {}, 'Anlegen'))))
+	}, h('label', { for: 'nb-title' }, t('Titel')), title, h('label', { for: 'nb-goal' }, t('Worum geht es?')), h('p.hint', {}, t('Das liest dein Agent als Auftrag. Darf leer bleiben.')), goal,
+	h('footer', {}, h('button.btn', { type: 'button', onclick: () => d.close() }, t('Abbrechen')), h('button.btn.primary', {}, t('Anlegen')))))
 	title.focus()
 }
 
-const ROLE_NAMES = { view: 'Ansehen', talk: 'Mitreden', work: 'Mitarbeiten' }
+const ROLE_NAMES = { view: t('Ansehen'), talk: t('Mitreden'), work: t('Mitarbeiten') }
 
 function account(data, who) {
 	const u = data.me
 	const name = h('input', { id: 'acc-name', value: u.name, maxlength: 30, required: true, autocomplete: 'name' })
-	const field = h('input.mono', { readonly: true, value: data.link, 'aria-label': 'Link für alle Bretter', onfocus: e => e.target.select() })
+	const field = h('input.mono', { readonly: true, value: data.link, 'aria-label': t('Link für alle Bretter'), onfocus: e => e.target.select() })
 	const current = h('input', { id: 'acc-current', type: 'password', required: true, autocomplete: 'current-password' })
 	const next = h('input', { id: 'acc-next', type: 'password', required: true, minlength: 8, maxlength: 200, autocomplete: 'new-password' })
 	const d = dialog(`@${u.handle}`,
@@ -220,97 +221,105 @@ function account(data, who) {
 					const out = await api('/api/me', 'PATCH', { name: name.value })
 					data.me = { ...data.me, ...out.user }
 					name.value = out.user.name
-					toast('Name gespeichert')
+					toast(t('Name gespeichert'))
 				})
 			},
-		}, h('label', { for: 'acc-name' }, 'Name'), h('p.hint', {}, 'So stehst du auf den Brettern. Alte Karten behalten den alten Namen.'),
-		h('div.copy-row', {}, name, h('button.btn', {}, 'Speichern'))),
-		h('h3', {}, 'Link für alle Bretter'),
-		h('p', {}, 'Damit sieht ein Agent alle deine Bretter und kann selbst neue anlegen. Geteilte Bretter sieht er nicht.'),
-		h('div.copy-row', {}, field, h('button.btn.primary', { type: 'button', onclick: async () => { await copy(field.value); toast('Link kopiert') } }, icon('copy'), 'Kopieren')),
+		}, h('label', { for: 'acc-name' }, t('Name')), h('p.hint', {}, t('So stehst du auf den Brettern. Alte Karten behalten den alten Namen.')),
+		h('div.copy-row', {}, name, h('button.btn', {}, t('Speichern')))),
+		h('h3', {}, t('Sprache')),
+		languagePicks(),
+		h('h3', {}, t('Link für alle Bretter')),
+		h('p', {}, t('Damit sieht ein Agent alle deine Bretter und kann selbst neue anlegen. Geteilte Bretter sieht er nicht.')),
+		h('div.copy-row', {}, field, h('button.btn.primary', { type: 'button', onclick: async () => { await copy(field.value); toast(t('Link kopiert')) } }, icon('copy'), t('Kopieren'))),
 		h('button.text-btn', {
 			type: 'button',
 			onclick: () => attempt(async () => {
 				data.link = field.value = (await api('/api/me/key', 'POST')).link
-				toast('Neuer Link. Der alte geht nicht mehr.')
+				toast(t('Neuer Link. Der alte geht nicht mehr.'))
 			}),
-		}, 'Neuen Link erzeugen, der alte gilt dann nicht mehr'),
-		h('h3', {}, 'Passwort ändern'),
+		}, t('Neuen Link erzeugen, der alte gilt dann nicht mehr')),
+		h('h3', {}, t('Passwort ändern')),
 		h('form', {
 			onsubmit: e => {
 				e.preventDefault()
 				attempt(async () => {
 					await api('/api/me', 'PATCH', { current: current.value, password: next.value })
 					current.value = next.value = ''
-					toast('Passwort geändert. Andere Geräte sind jetzt abgemeldet.')
+					toast(t('Passwort geändert. Andere Geräte sind jetzt abgemeldet.'))
 				})
 			},
-		}, h('label', { for: 'acc-current' }, 'Bisheriges Passwort'), current, h('label', { for: 'acc-next' }, 'Neues Passwort'), h('p.hint', {}, 'Mindestens 8 Zeichen.'), next,
-		h('footer', {}, h('button.btn', {}, icon('key-round'), 'Passwort ändern'))),
-		h('footer.end', {}, h('button.btn', { type: 'button', onclick: () => attempt(async () => { await api('/api/logout', 'POST'); location.reload() }) }, icon('log-out'), 'Abmelden')))
+		}, h('label', { for: 'acc-current' }, t('Bisheriges Passwort')), current, h('label', { for: 'acc-next' }, t('Neues Passwort')), h('p.hint', {}, t('Mindestens 8 Zeichen.')), next,
+		h('footer', {}, h('button.btn', {}, icon('key-round'), t('Passwort ändern')))),
+		h('footer.end', {}, h('button.btn', { type: 'button', onclick: () => attempt(async () => { await api('/api/logout', 'POST'); location.reload() }) }, icon('log-out'), t('Abmelden'))))
 	d.classList.add('share', 'account')
 	d.addEventListener('close', () => { who.textContent = `@${data.me.handle}` })
 }
 
-const until = ts => new Date(ts).toLocaleDateString('de-DE', { day: 'numeric', month: 'short' })
+// Sprache der Oberfläche, nur für diesen Browser. Automatisch folgt den Browser-Einstellungen.
+const languagePicks = () => h('div.picks', { role: 'radiogroup', 'aria-label': t('Sprache') }, [['auto', t('Automatisch')], ['de', 'Deutsch'], ['en', 'English']].map(([v, label]) => h('label', {}, h('input', {
+	type: 'radio', name: 'lang', value: v, checked: langChoice === v,
+	onchange: () => { setLang(v); location.reload() },
+}), h('span', { lang: v === 'auto' ? lang : v }, label))))
+
+const until = ts => new Date(ts).toLocaleDateString(LOCALE, { day: 'numeric', month: 'short' })
 
 async function adminPanel(me) {
 	let a = await attempt(() => api('/api/admin'))
 	if (!a) return
 	const body = h('div')
-	const d = dialog('Verwaltung', body)
+	const d = dialog(t('Verwaltung'), body)
 	d.classList.add('share', 'account')
-	const note = h('input', { id: 'inv-note', maxlength: 60, autocomplete: 'off', placeholder: 'Für wen? Zum Beispiel: Max' })
+	const note = h('input', { id: 'inv-note', maxlength: 60, autocomplete: 'off', placeholder: t('Für wen? Zum Beispiel: Max') })
 	const reload = async () => {
 		const next = await attempt(() => api('/api/admin'))
 		if (next) { a = next; draw() }
 	}
-	const mode = h('div.picks', { role: 'radiogroup', 'aria-label': 'Registrierung' }, [['private', 'Privat'], ['public', 'Öffentlich']].map(([v, label]) => h('label', {}, h('input', {
+	const mode = h('div.picks', { role: 'radiogroup', 'aria-label': t('Registrierung') }, [['private', t('Privat')], ['public', t('Öffentlich')]].map(([v, label]) => h('label', {}, h('input', {
 		type: 'radio', name: 'registration', value: v, checked: a.registration === v,
 		onchange: () => attempt(async () => {
 			await api('/api/admin', 'PATCH', { registration: v })
-			toast(v === 'public' ? 'Jetzt kann sich jeder registrieren' : 'Registrieren geht jetzt nur mit Schlüssel')
+			toast(v === 'public' ? t('Jetzt kann sich jeder registrieren') : t('Registrieren geht jetzt nur mit Schlüssel'))
 			reload()
 		}),
 	}), h('span', {}, label))))
 	const modeHint = h('p.hint')
 	const invites = h('ul.guests'), users = h('ul.guests')
 	function draw() {
-		modeHint.textContent = a.registration === 'public' ? 'Jeder mit der Adresse kann sich ein Konto anlegen.' : 'Neue Konten gehen nur mit einem Registrierungsschlüssel von dir.'
+		modeHint.textContent = a.registration === 'public' ? t('Jeder mit der Adresse kann sich ein Konto anlegen.') : t('Neue Konten gehen nur mit einem Registrierungsschlüssel von dir.')
 		// Offene Schlüssel zuerst, von den benutzten nur die letzten.
 		const open = a.invites.filter(x => !x.used && !x.ended), done = a.invites.filter(x => x.used || x.ended).slice(0, 5)
 		invites.hidden = !open.length && !done.length
 		invites.replaceChildren(...[...open, ...done].map(x => h(`li${open.includes(x) ? '' : '.ended'}`, {},
-			h('div.guest-name', {}, h('b', {}, x.note || 'Ohne Notiz'), h('small', {}, x.used ? `benutzt von @${x.user ?? '?'} ${ago(x.used)}` : x.ended ? 'abgelaufen' : x.expires ? `gilt bis ${until(x.expires)}` : 'gilt unbegrenzt')),
-			open.includes(x) && iconButton('copy', 'Einladungslink kopieren', async () => { await copy(x.link); toast('Einladungslink kopiert') }),
-			open.includes(x) && iconButton('trash-2', 'Schlüssel löschen', () => attempt(async () => { await api(`/api/admin/invites/${encodeURIComponent(x.code)}`, 'DELETE'); toast('Schlüssel gelöscht') }).then(reload)))))
+			h('div.guest-name', {}, h('b', {}, x.note || t('Ohne Notiz')), h('small', {}, x.used ? t('benutzt von @{handle} {when}', { handle: x.user ?? '?', when: ago(x.used) }) : x.ended ? t('abgelaufen') : x.expires ? t('gilt bis {date}', { date: until(x.expires) }) : t('gilt unbegrenzt'))),
+			open.includes(x) && iconButton('copy', t('Einladungslink kopieren'), async () => { await copy(x.link); toast(t('Einladungslink kopiert')) }),
+			open.includes(x) && iconButton('trash-2', t('Schlüssel löschen'), () => attempt(async () => { await api(`/api/admin/invites/${encodeURIComponent(x.code)}`, 'DELETE'); toast(t('Schlüssel gelöscht')) }).then(reload)))))
 		users.replaceChildren(...a.users.map(x => h(`li${x.blocked ? '.ended' : ''}`, {},
-			h('div.guest-name', {}, h('b', {}, `@${x.handle}`), h('small', {}, [x.name, x.admin ? 'Admin' : '', x.blocked ? 'gesperrt' : ''].filter(Boolean).join(' · '))),
+			h('div.guest-name', {}, h('b', {}, `@${x.handle}`), h('small', {}, [x.name, x.admin ? 'Admin' : '', x.blocked ? t('gesperrt') : ''].filter(Boolean).join(' · '))),
 			x.id !== me.id && h('button.btn.small', {
 				type: 'button',
 				onclick: () => attempt(async () => {
 					await api(`/api/admin/users/${x.id}`, 'PATCH', { blocked: !x.blocked })
-					toast(x.blocked ? `@${x.handle} ist wieder frei` : `@${x.handle} ist gesperrt`)
+					toast(t(x.blocked ? '@{handle} ist wieder frei' : '@{handle} ist gesperrt', { handle: x.handle }))
 				}).then(reload),
-			}, x.blocked ? 'Entsperren' : 'Sperren'))))
+			}, x.blocked ? t('Entsperren') : t('Sperren')))))
 	}
 	body.append(
-		h('h3', {}, 'Registrierung'), mode, modeHint,
-		h('h3', {}, 'Registrierungsschlüssel'),
-		h('p', {}, 'Jeder Schlüssel gilt für ein Konto und 30 Tage. Du schickst der Person den Link.'),
+		h('h3', {}, t('Registrierung')), mode, modeHint,
+		h('h3', {}, t('Registrierungsschlüssel')),
+		h('p', {}, t('Jeder Schlüssel gilt für ein Konto und 30 Tage. Du schickst der Person den Link.')),
 		h('form', {
 			onsubmit: e => {
 				e.preventDefault()
 				attempt(async () => {
 					const x = await api('/api/admin/invites', 'POST', { note: note.value })
 					await copy(x.link)
-					toast('Einladungslink kopiert')
+					toast(t('Einladungslink kopiert'))
 					note.value = ''
 					reload()
 				})
 			},
-		}, h('label', { for: 'inv-note' }, 'Notiz'), h('div.copy-row', {}, note, h('button.btn.primary', {}, icon('user-plus'), 'Erzeugen und kopieren'))),
+		}, h('label', { for: 'inv-note' }, t('Notiz')), h('div.copy-row', {}, note, h('button.btn.primary', {}, icon('user-plus'), t('Erzeugen und kopieren')))),
 		invites,
-		h('h3', {}, 'Konten'), users)
+		h('h3', {}, t('Konten')), users)
 	draw()
 }

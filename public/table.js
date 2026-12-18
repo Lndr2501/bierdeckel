@@ -1,9 +1,10 @@
 // Tabellen auf dem Brett: auf der Karte eine Vorschau, groß ein Blatt zum Bearbeiten wie in Excel.
 import { h, icon, iconButton, toast } from './util.js'
 import { compute, totals, show, letter, address, isErr, readInput, readDelimited, guessColumn, shiftFormula, moveFormula, editText, toCsv, TYPES, MAX } from './sheet.js'
+import { t as tr, plural, LOCALE } from './i18n.js'
 
 const PREVIEW = 12
-const TYPE_LABEL = { text: 'Text', number: 'Zahl', money: 'Geld', percent: 'Prozent', date: 'Datum', check: 'Haken', choice: 'Auswahl' }
+const TYPE_LABEL = { text: tr('Text'), number: tr('Zahl'), money: tr('Geld'), percent: tr('Prozent'), date: tr('Datum'), check: tr('Haken'), choice: tr('Auswahl') }
 const CURRENCIES = ['EUR', 'CHF', 'USD', 'GBP']
 const isNum = col => ['number', 'money', 'percent'].includes(col.type)
 const clone = x => structuredClone(x)
@@ -14,7 +15,7 @@ function compare(a, b) {
 	if (blank(a) || isErr(a)) return blank(b) || isErr(b) ? 0 : 1
 	if (blank(b) || isErr(b)) return -1
 	if (typeof a === 'number' && typeof b === 'number') return a - b
-	return String(a).localeCompare(String(b), 'de', { numeric: true, sensitivity: 'base' })
+	return String(a).localeCompare(String(b), LOCALE, { numeric: true, sensitivity: 'base' })
 }
 
 // Reihenfolge der Zeilen, wie sie gezeigt werden. Sortieren und Suchen ändern nichts an den Daten.
@@ -38,7 +39,7 @@ function fill(td, v, col, top, raw) {
 	td.title = typeof raw === 'string' && raw[0] === '=' ? raw : ''
 	if (isErr(v)) {
 		td.classList.add('err')
-		td.textContent = v.code
+		td.textContent = show(v)
 		return
 	}
 	if (col.type === 'check' && (typeof v === 'boolean' || blank(v))) {
@@ -92,17 +93,17 @@ export function tableCard(c, ctx) {
 			const raw = c.rows[r][k]
 			if (col.type === 'check' && ctx.own(c) && (typeof raw === 'boolean' || blank(raw))) {
 				const mark = td.firstChild
-				td.replaceChildren(h('button.tick-cell', { type: 'button', title: raw ? 'Haken wegnehmen' : 'Abhaken', onclick: () => ctx.patch(c.id, { cells: { [address(r, k)]: !raw } }) }, mark))
+				td.replaceChildren(h('button.tick-cell', { type: 'button', title: raw ? tr('Haken wegnehmen') : tr('Abhaken'), onclick: () => ctx.patch(c.id, { cells: { [address(r, k)]: !raw } }) }, mark))
 			}
 			return td
 		}))))
 		const table = h('table.grid', {}, head(c, sort, (col, k, dir) => h(`th${isNum(col) ? '.num' : ''}`, { scope: 'col' },
-			h('button.col', { type: 'button', title: 'Sortieren', onclick: () => { sort = sort?.c !== k ? { c: k, dir: 1 } : sort.dir > 0 ? { c: k, dir: -1 } : null; draw() } },
+			h('button.col', { type: 'button', title: tr('Sortieren'), onclick: () => { sort = sort?.c !== k ? { c: k, dir: 1 } : sort.dir > 0 ? { c: k, dir: -1 } : null; draw() } },
 				h('small', {}, letter(k)), h('span', {}, col.name), sortMark(dir)))), body, c.total && foot(c, values))
 		const more = order.length - PREVIEW
 		box.replaceChildren(h('div.sheet-scroll', {}, table),
-			h('div.sheet-foot', {}, h('span', {}, `${values.length} ${values.length === 1 ? 'Zeile' : 'Zeilen'}${sort ? ', sortiert' : ''}`),
-				h('button.btn.small', { type: 'button', onclick: () => ctx.enlarge(c) }, icon('sheet'), more > 0 ? `Alle ${order.length} zeigen` : ctx.own(c) ? 'Bearbeiten' : 'Groß zeigen')))
+			h('div.sheet-foot', {}, h('span', {}, plural(values.length, '1 Zeile', '{n} Zeilen') + (sort ? tr(', sortiert') : '')),
+				h('button.btn.small', { type: 'button', onclick: () => ctx.enlarge(c) }, icon('sheet'), more > 0 ? tr('Alle {n} zeigen', { n: order.length }) : ctx.own(c) ? tr('Bearbeiten') : tr('Groß zeigen'))))
 		ctx.resize()
 	}
 	draw()
@@ -123,26 +124,26 @@ export function tableEditor(card, ctx) {
 	const off = new AbortController()
 
 	const refEl = h('output.sheet-ref', {})
-	const formula = h('input.sheet-formula', { 'aria-label': 'Inhalt der Zelle', spellcheck: 'false', autocomplete: 'off', readonly: !own,
+	const formula = h('input.sheet-formula', { 'aria-label': tr('Inhalt der Zelle'), spellcheck: 'false', autocomplete: 'off', readonly: !own,
 		onkeydown: e => {
 			if (e.key === 'Enter') { e.preventDefault(); commitText(formula.value, cur); focusGrid() }
 			if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); paint(); focusGrid() }
 		},
 		onchange: () => commitText(formula.value, cur) })
-	const find = h('input.sheet-find', { type: 'search', placeholder: 'Suchen', 'aria-label': 'Zeilen suchen', oninput: () => { query = find.value.trim(); draw() } })
-	const undoBtn = iconButton('undo-2', 'Rückgängig (Strg+Z)', undo)
-	const sumBtn = h('button.btn.small', { type: 'button', title: 'Summenzeile zeigen oder verstecken', onclick: () => setAll({ ...t, total: !t.total }) }, icon('sigma'), 'Summe')
+	const find = h('input.sheet-find', { type: 'search', placeholder: tr('Suchen'), 'aria-label': tr('Zeilen suchen'), oninput: () => { query = find.value.trim(); draw() } })
+	const undoBtn = iconButton('undo-2', tr('Rückgängig (Strg+Z)'), undo)
+	const sumBtn = h('button.btn.small', { type: 'button', title: tr('Summenzeile zeigen oder verstecken'), onclick: () => setAll({ ...t, total: !t.total }) }, icon('sigma'), tr('Summe'))
 	const bar = h('div.sheet-bar', {}, refEl, formula, h('label.sheet-search', {}, icon('search'), find),
 		own && h('div.sheet-actions', {},
-			h('button.btn.small', { type: 'button', onclick: () => insertRow(t.rows.length) }, icon('plus'), 'Zeile'),
-			h('button.btn.small', { type: 'button', onclick: () => insertCol(t.columns.length) }, icon('plus'), 'Spalte'),
+			h('button.btn.small', { type: 'button', onclick: () => insertRow(t.rows.length) }, icon('plus'), tr('Zeile')),
+			h('button.btn.small', { type: 'button', onclick: () => insertCol(t.columns.length) }, icon('plus'), tr('Spalte')),
 			sumBtn, undoBtn),
 		h('div.sheet-actions', {},
-			ctx.canWrite && h('button.btn.small', { type: 'button', title: 'Diagramm aus den markierten Zahlenspalten anlegen (ohne Markierung: alle Zahlenspalten)', onclick: makeChart }, icon('chart-column'), 'Diagramm'),
-			h('button.btn.small', { type: 'button', title: 'Als CSV-Datei laden, öffnet sich in Excel', onclick: download }, icon('download'), 'CSV')))
+			ctx.canWrite && h('button.btn.small', { type: 'button', title: tr('Diagramm aus den markierten Zahlenspalten anlegen (ohne Markierung: alle Zahlenspalten)'), onclick: makeChart }, icon('chart-column'), tr('Diagramm')),
+			h('button.btn.small', { type: 'button', title: tr('Als CSV-Datei laden, öffnet sich in Excel'), onclick: download }, icon('download'), 'CSV')))
 	const grid = h('table.grid.big')
 	// Die Tastatur landet in einem unsichtbaren Feld. Nur so kommen Kopieren und Einfügen in allen Browsern an.
-	const keysEl = h('textarea.sheet-keys', { 'aria-label': 'Tabelle: Pfeiltasten wählen, Tippen schreibt, Strg+C und Strg+V kopieren und fügen ein', autocomplete: 'off', spellcheck: 'false', onkeydown: keys, oncopy: e => copy(e, false), oncut: e => own && copy(e, true), onpaste: paste })
+	const keysEl = h('textarea.sheet-keys', { 'aria-label': tr('Tabelle: Pfeiltasten wählen, Tippen schreibt, Strg+C und Strg+V kopieren und fügen ein'), autocomplete: 'off', spellcheck: 'false', onkeydown: keys, oncopy: e => copy(e, false), oncut: e => own && copy(e, true), onpaste: paste })
 	const focusGrid = () => {
 		keysEl.value = ' '
 		keysEl.focus({ preventScroll: true })
@@ -175,7 +176,7 @@ export function tableEditor(card, ctx) {
 		}))))
 		grid.replaceChildren(head(t, sort, (col, c, dir) => h(`th${isNum(col) ? '.num' : ''}`, { scope: 'col', 'data-col': c },
 			h('span.col', {}, h('small', {}, letter(c)), h('span', {}, col.name), sortMark(dir)),
-			iconButton('ellipsis', `Spalte ${letter(c)}: Art, Sortieren, Einfügen, Löschen`, e => { e.stopPropagation(); colMenu(c, e.currentTarget) }, '.col-menu'))),
+			iconButton('ellipsis', tr('Spalte {col}: Art, Sortieren, Einfügen, Löschen', { col: letter(c) }), e => { e.stopPropagation(); colMenu(c, e.currentTarget) }, '.col-menu'))),
 		body, t.total && foot(t, values))
 		sumBtn.classList.toggle('on', t.total)
 		undoBtn.disabled = !history.length
@@ -183,7 +184,7 @@ export function tableEditor(card, ctx) {
 		cur = { r: clamp(cur.r, 0, Math.max(0, order.length - 1)), c: clamp(cur.c, 0, width - 1) }
 		anchor = { r: clamp(anchor.r, 0, Math.max(0, order.length - 1)), c: clamp(anchor.c, 0, width - 1) }
 		const shown = order.filter(r => r < t.rows.length).length
-		status.textContent = `${shown === values.length ? values.length : `${shown} von ${values.length}`} Zeilen · ${width} Spalten${sort ? ` · sortiert nach ${t.columns[sort.c]?.name}` : ''}${own ? ' · Doppelklick oder Enter bearbeitet, = beginnt eine Formel, Einfügen aus Excel geht mit Strg+V' : ''}`
+		status.textContent = [shown === values.length ? plural(values.length, '1 Zeile', '{n} Zeilen') : tr('{shown} von {n} Zeilen', { shown, n: values.length }), plural(width, '1 Spalte', '{n} Spalten'), sort && tr('sortiert nach {name}', { name: t.columns[sort.c]?.name }), own && tr('Doppelklick oder Enter bearbeitet, = beginnt eine Formel, Einfügen aus Excel geht mit Strg+V')].filter(Boolean).join(' · ')
 		paint()
 	}
 
@@ -271,7 +272,7 @@ export function tableEditor(card, ctx) {
 
 	const shiftAll = (rows, axis, at, delta) => rows.map(r => r.map(v => shiftFormula(v, axis, at, delta)))
 	function insertRow(at) {
-		if (t.rows.length >= MAX.rows) return toast(`Höchstens ${MAX.rows} Zeilen`)
+		if (t.rows.length >= MAX.rows) return toast(tr('Höchstens {n} Zeilen', { n: MAX.rows }))
 		const rows = shiftAll(t.rows, 'row', at, 1)
 		rows.splice(at, 0, t.columns.map(c => c.type === 'check' ? false : null))
 		setAll({ ...t, rows })
@@ -287,7 +288,7 @@ export function tableEditor(card, ctx) {
 		setAll({ ...t, rows })
 	}
 	function insertCol(at) {
-		if (t.columns.length >= MAX.cols) return toast(`Höchstens ${MAX.cols} Spalten`)
+		if (t.columns.length >= MAX.cols) return toast(tr('Höchstens {n} Spalten', { n: MAX.cols }))
 		const columns = [...t.columns]
 		columns.splice(at, 0, { name: `Spalte ${letter(t.columns.length)}`, type: 'text' })
 		const rows = shiftAll(t.rows, 'col', at, 1).map(r => { const x = [...r]; x.splice(at, 0, null); return x })
@@ -296,7 +297,7 @@ export function tableEditor(card, ctx) {
 		go(cur.r, at)
 	}
 	function deleteCol(at) {
-		if (t.columns.length === 1) return toast('Eine Spalte muss bleiben')
+		if (t.columns.length === 1) return toast(tr('Eine Spalte muss bleiben'))
 		const columns = t.columns.filter((_, i) => i !== at)
 		const rows = shiftAll(t.rows, 'col', at, -1).map(r => r.filter((_, i) => i !== at))
 		if (sort?.c === at) sort = null
@@ -459,7 +460,7 @@ export function tableEditor(card, ctx) {
 		// Ältere Browser kennen nur einfache Typen: dann steckt die Herkunft im HTML.
 		e.clipboardData.setData('text/html', `<table data-bierdeckel="${encodeURIComponent(JSON.stringify({ raw, from: { r: dataRow(g.r1), c: g.c1 } }))}">${text.map(l => `<tr>${l.split('\t').map(x => `<td>${x.replace(/[<&]/g, ch => ch === '<' ? '&lt;' : '&amp;')}</td>`).join('')}</tr>`).join('')}</table>`)
 		if (cut) clearRange()
-		toast(cut ? 'Ausgeschnitten' : `${(g.r2 - g.r1 + 1) * (g.c2 - g.c1 + 1)} ${(g.r2 - g.r1 + 1) * (g.c2 - g.c1 + 1) === 1 ? 'Zelle' : 'Zellen'} kopiert`)
+		toast(cut ? tr('Ausgeschnitten') : plural((g.r2 - g.r1 + 1) * (g.c2 - g.c1 + 1), '1 Zelle kopiert', '{n} Zellen kopiert'))
 	}
 	function paste(e) {
 		if (editing || !own) return
@@ -471,12 +472,12 @@ export function tableEditor(card, ctx) {
 		const text = e.clipboardData.getData('text/plain')
 		const block = inner?.raw || readDelimited(text)
 		if (!block.length) return
-		if (sort || query) return toast('Beim Sortieren oder Suchen geht Einfügen nicht. Erst wieder alles zeigen.')
+		if (sort || query) return toast(tr('Beim Sortieren oder Suchen geht Einfügen nicht. Erst wieder alles zeigen.'))
 		const top = order.length ? dataRow(Math.min(cur.r, anchor.r)) : 0, left = Math.min(cur.c, anchor.c)
 		const width = Math.max(...block.map(r => r.length))
-		if (top + block.length > MAX.rows) return toast(`Höchstens ${MAX.rows} Zeilen`)
+		if (top + block.length > MAX.rows) return toast(tr('Höchstens {n} Zeilen', { n: MAX.rows }))
 		const extra = Math.max(0, left + width - t.columns.length)
-		if (t.columns.length + extra > MAX.cols) return toast(`Höchstens ${MAX.cols} Spalten`)
+		if (t.columns.length + extra > MAX.cols) return toast(tr('Höchstens {n} Spalten', { n: MAX.cols }))
 		const value = (x, r, c) => inner ? moveFormula(x, top + r - inner.from.r, left + c - inner.from.c) : readInput(x, t.columns[left + c] || guessColumn('', block.map(row => row[c])))
 		if (extra || top + block.length > t.rows.length) {
 			const columns = [...t.columns, ...Array.from({ length: extra }, (_, i) => ({ ...guessColumn(`Spalte ${letter(t.columns.length + i)}`, block.map(r => r[width - extra + i])), name: `Spalte ${letter(t.columns.length + i)}` }))]
@@ -493,7 +494,7 @@ export function tableEditor(card, ctx) {
 		const end = { r: order.indexOf(top + block.length - 1), c: left + width - 1 }
 		anchor = { r: order.indexOf(top), c: left }
 		go(end.r, end.c, true)
-		toast(`${block.length * width} ${block.length * width === 1 ? 'Zelle' : 'Zellen'} eingefügt`)
+		toast(plural(block.length * width, '1 Zelle eingefügt', '{n} Zellen eingefügt'))
 	}
 
 	// ------------------------------------------------ Menüs
@@ -517,31 +518,31 @@ export function tableEditor(card, ctx) {
 	function colMenu(c, target) {
 		const col = t.columns[c]
 		const sorting = [
-			item('arrow-up', 'Aufsteigend sortieren', () => { sort = { c, dir: 1 }; draw() }),
-			item('arrow-down', 'Absteigend sortieren', () => { sort = { c, dir: -1 }; draw() }),
-			sort && item('x', 'Nicht mehr sortieren', () => { sort = null; draw() }),
+			item('arrow-up', tr('Aufsteigend sortieren'), () => { sort = { c, dir: 1 }; draw() }),
+			item('arrow-down', tr('Absteigend sortieren'), () => { sort = { c, dir: -1 }; draw() }),
+			sort && item('x', tr('Nicht mehr sortieren'), () => { sort = null; draw() }),
 		]
 		if (!own) return popup(target, ...sorting)
-		const name = h('input', { value: col.name, maxlength: 60, 'aria-label': 'Name der Spalte', onchange: () => name.value.trim() && setColumn(c, { name: name.value.trim() }), onkeydown: e => { if (e.key === 'Enter') { e.preventDefault(); name.blur(); closeMenu(); focusGrid() } } })
-		const type = h('select', { 'aria-label': 'Art der Spalte', onchange: () => { setColumn(c, { type: type.value }); colMenu(c, grid.querySelector(`th[data-col="${c}"] .col-menu`)) } }, TYPES.map(x => h('option', { value: x, selected: x === col.type }, TYPE_LABEL[x])))
+		const name = h('input', { value: col.name, maxlength: 60, 'aria-label': tr('Name der Spalte'), onchange: () => name.value.trim() && setColumn(c, { name: name.value.trim() }), onkeydown: e => { if (e.key === 'Enter') { e.preventDefault(); name.blur(); closeMenu(); focusGrid() } } })
+		const type = h('select', { 'aria-label': tr('Art der Spalte'), onchange: () => { setColumn(c, { type: type.value }); colMenu(c, grid.querySelector(`th[data-col="${c}"] .col-menu`)) } }, TYPES.map(x => h('option', { value: x, selected: x === col.type }, TYPE_LABEL[x])))
 		const extra = []
-		if (col.type === 'money') extra.push(h('label.menu-row', {}, 'Währung', h('select', { onchange: e => setColumn(c, { ...col, currency: e.target.value }) }, [...new Set([col.currency, ...CURRENCIES])].map(x => h('option', { value: x, selected: x === col.currency }, x)))))
+		if (col.type === 'money') extra.push(h('label.menu-row', {}, tr('Währung'), h('select', { onchange: e => setColumn(c, { ...col, currency: e.target.value }) }, [...new Set([col.currency, ...CURRENCIES])].map(x => h('option', { value: x, selected: x === col.currency }, x)))))
 		if (isNum(col)) {
-			extra.push(h('label.menu-row', {}, 'Nachkommastellen', h('select', { onchange: e => setColumn(c, { ...col, digits: e.target.value === '' ? undefined : Number(e.target.value) }) }, h('option', { value: '' }, 'automatisch'), [0, 1, 2, 3, 4].map(d => h('option', { value: d, selected: col.digits === d }, d)))))
-			extra.push(h('label.menu-row.check-row', {}, h('input', { type: 'checkbox', checked: !!col.bar, onchange: e => setColumn(c, { ...col, bar: e.target.checked }) }), 'Balken in den Zellen'))
+			extra.push(h('label.menu-row', {}, tr('Nachkommastellen'), h('select', { onchange: e => setColumn(c, { ...col, digits: e.target.value === '' ? undefined : Number(e.target.value) }) }, h('option', { value: '' }, tr('automatisch')), [0, 1, 2, 3, 4].map(d => h('option', { value: d, selected: col.digits === d }, d)))))
+			extra.push(h('label.menu-row.check-row', {}, h('input', { type: 'checkbox', checked: !!col.bar, onchange: e => setColumn(c, { ...col, bar: e.target.checked }) }), tr('Balken in den Zellen')))
 		}
-		if (col.type === 'choice') extra.push(h('label.menu-col', {}, 'Möglichkeiten, mit Komma getrennt', h('input', { value: col.options.join(', '), onchange: e => setColumn(c, { ...col, options: [...new Set(e.target.value.split(',').map(x => x.trim()).filter(Boolean))].slice(0, 20) }) })))
-		popup(target, h('label.menu-col', {}, `Spalte ${letter(c)}`, name), h('label.menu-row', {}, 'Art', type), ...extra, h('hr'), ...sorting, h('hr'),
-			item('plus', 'Spalte links einfügen', () => insertCol(c)),
-			item('plus', 'Spalte rechts einfügen', () => insertCol(c + 1)),
-			item('trash-2', 'Spalte löschen', () => deleteCol(c)))
+		if (col.type === 'choice') extra.push(h('label.menu-col', {}, tr('Möglichkeiten, mit Komma getrennt'), h('input', { value: col.options.join(', '), onchange: e => setColumn(c, { ...col, options: [...new Set(e.target.value.split(',').map(x => x.trim()).filter(Boolean))].slice(0, 20) }) })))
+		popup(target, h('label.menu-col', {}, tr('Spalte {col}', { col: letter(c) }), name), h('label.menu-row', {}, tr('Art'), type), ...extra, h('hr'), ...sorting, h('hr'),
+			item('plus', tr('Spalte links einfügen'), () => insertCol(c)),
+			item('plus', tr('Spalte rechts einfügen'), () => insertCol(c + 1)),
+			item('trash-2', tr('Spalte löschen'), () => deleteCol(c)))
 	}
 	function rowMenu(r, target) {
 		const g = range(), many = (g.r2 > g.r1 ? order.slice(g.r1, g.r2 + 1) : [dataRow(r)]).filter(x => x < t.rows.length)
 		popup(target,
-			item('plus', 'Zeile darüber einfügen', () => insertRow(dataRow(r))),
-			item('plus', 'Zeile darunter einfügen', () => insertRow(dataRow(r) + 1)),
-			item('trash-2', many.length > 1 ? `${many.length} Zeilen löschen` : 'Zeile löschen', () => deleteRows(many)))
+			item('plus', tr('Zeile darüber einfügen'), () => insertRow(dataRow(r))),
+			item('plus', tr('Zeile darunter einfügen'), () => insertRow(dataRow(r) + 1)),
+			item('trash-2', many.length > 1 ? tr('{n} Zeilen löschen', { n: many.length }) : tr('Zeile löschen'), () => deleteRows(many)))
 	}
 
 	// ------------------------------------------------ Weitergeben
@@ -549,7 +550,7 @@ export function tableEditor(card, ctx) {
 	function download() {
 		const shown = order.filter(r => r < t.rows.length).map(r => values[r])
 		const blob = new Blob(['﻿', toCsv(t, shown)], { type: 'text/csv;charset=utf-8' })
-		const a = h('a', { href: URL.createObjectURL(blob), download: `${(card.title || 'Tabelle').replace(/[\\/:*?"<>|]+/g, ' ')}.csv` })
+		const a = h('a', { href: URL.createObjectURL(blob), download: `${(card.title || tr('Tabelle')).replace(/[\\/:*?"<>|]+/g, ' ')}.csv` })
 		a.click()
 		setTimeout(() => URL.revokeObjectURL(a.href), 1000)
 	}
@@ -560,14 +561,14 @@ export function tableEditor(card, ctx) {
 		const all = t.columns.map((c, i) => i).filter(i => isNum(t.columns[i]))
 		const marked = all.filter(i => i >= g.c1 && i <= g.c2)
 		const nums = (marked.length ? marked : all).slice(0, 6)
-		if (!nums.length) return toast('Für ein Diagramm braucht die Tabelle eine Spalte mit Zahlen')
+		if (!nums.length) return toast(tr('Für ein Diagramm braucht die Tabelle eine Spalte mit Zahlen'))
 		const rows = order.filter(r => r < t.rows.length && nums.some(c => typeof values[r][c] === 'number')).slice(0, 60)
-		if (!rows.length) return toast('In den Zahlenspalten steht noch nichts')
-		const labels = rows.map(r => (label >= 0 ? show(values[r][label], t.columns[label]) : '') || `Zeile ${r + 1}`).map(x => x.slice(0, 80))
+		if (!rows.length) return toast(tr('In den Zahlenspalten steht noch nichts'))
+		const labels = rows.map(r => (label >= 0 ? show(values[r][label], t.columns[label]) : '') || tr('Zeile {n}', { n: r + 1 })).map(x => x.slice(0, 80))
 		const series = nums.map(c => ({ name: t.columns[c].name.slice(0, 60) || letter(c), values: rows.map(r => typeof values[r][c] === 'number' ? values[r][c] * (t.columns[c].type === 'percent' ? 100 : 1) : null) }))
 		const unit = nums.every(c => t.columns[c].type === 'money' && t.columns[c].currency === t.columns[nums[0]].currency) ? t.columns[nums[0]].currency : nums.every(c => t.columns[c].type === 'percent') ? '%' : ''
-		ctx.post('/cards', { kind: 'chart', title: card.title || 'Aus der Tabelle', type: rows.length > 12 ? 'line' : 'column', unit, labels, series, ...(card.section ? { section: card.section } : {}), to: [{ id: card.id, label: 'aus' }] })
-			.then(out => out && toast('Diagramm liegt jetzt neben der Tabelle'))
+		ctx.post('/cards', { kind: 'chart', title: card.title || tr('Aus der Tabelle'), type: rows.length > 12 ? 'line' : 'column', unit, labels, series, ...(card.section ? { section: card.section } : {}), to: [{ id: card.id, label: tr('aus') }] })
+			.then(out => out && toast(tr('Diagramm liegt jetzt neben der Tabelle')))
 	}
 
 	// ------------------------------------------------ Von außen
@@ -603,5 +604,5 @@ export function tableEditor(card, ctx) {
 
 // ---------------------------------------------------------------- Neue Tabellen
 
-export const emptyTable = () => ({ kind: 'table', title: 'Neue Tabelle', columns: [{ name: 'Was', type: 'text' }, { name: 'Zahl', type: 'number' }, { name: 'Notiz', type: 'text' }], rows: Array.from({ length: 5 }, () => [null, null, null]) })
+export const emptyTable = () => ({ kind: 'table', title: tr('Neue Tabelle'), columns: [{ name: tr('Was'), type: 'text' }, { name: tr('Zahl'), type: 'number' }, { name: tr('Notiz'), type: 'text' }], rows: Array.from({ length: 5 }, () => [null, null, null]) })
 export const looksLikeTable = text => /\t/.test(text) && /\n./.test(text.trim())

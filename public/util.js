@@ -1,6 +1,7 @@
 import { icons } from './icons.js'
 import { marked } from './vendor/marked.esm.js'
 import DOMPurify from './vendor/purify.es.mjs'
+import { t, lang, LOCALE } from './i18n.js'
 
 // h('div.klasse', {title: 'x', onclick: fn}, kinder…)
 export function h(tag, props, ...kids) {
@@ -41,31 +42,32 @@ export function markdown(text) {
 }
 
 export async function api(path, method = 'GET', data) {
-	const res = await fetch(path, { method, headers: data ? { 'Content-Type': 'application/json' } : {}, body: data ? JSON.stringify(data) : undefined })
-	const out = await res.json().catch(() => ({ error: `Der Server antwortet nicht richtig (${res.status})` }))
+	// Fehlermeldungen kommen in der Sprache der Oberfläche. Ohne diese Angabe antwortet der Server englisch, wie für Agents.
+	const res = await fetch(path, { method, headers: { 'Accept-Language': lang, ...(data ? { 'Content-Type': 'application/json' } : {}) }, body: data ? JSON.stringify(data) : undefined })
+	const out = await res.json().catch(() => ({ error: t('Der Server antwortet nicht richtig ({status})', { status: res.status }) }))
 	if (!res.ok) throw Object.assign(new Error(out.error), { status: res.status, ended: out.ended })
 	return out
 }
 
 export function ago(ts) {
 	const s = (Date.now() - ts) / 1000
-	if (s < 45) return 'gerade eben'
-	if (s < 3600) return `vor ${Math.max(1, Math.round(s / 60))} Min`
+	if (s < 45) return t('gerade eben')
+	if (s < 3600) return t('vor {n} Min', { n: Math.max(1, Math.round(s / 60)) })
 	const d = new Date(ts)
 	if (d.toDateString() === new Date().toDateString()) return clock(ts)
-	return d.toLocaleDateString('de-DE', { day: 'numeric', month: 'short', ...(d.getFullYear() === new Date().getFullYear() ? {} : { year: 'numeric' }) })
+	return d.toLocaleDateString(LOCALE, { day: 'numeric', month: 'short', ...(d.getFullYear() === new Date().getFullYear() ? {} : { year: 'numeric' }) })
 }
-export const clock = ts => new Date(ts).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })
+export const clock = ts => new Date(ts).toLocaleTimeString(LOCALE, { hour: '2-digit', minute: '2-digit' })
 
 export async function copy(text) {
 	try {
 		await navigator.clipboard.writeText(text)
 	} catch {
-		const t = h('textarea', { value: text, style: { position: 'fixed', opacity: 0 } })
-		;(document.querySelector('dialog[open]') || document.body).append(t)
-		t.select()
+		const area = h('textarea', { value: text, style: { position: 'fixed', opacity: 0 } })
+		;(document.querySelector('dialog[open]') || document.body).append(area)
+		area.select()
 		document.execCommand('copy')
-		t.remove()
+		area.remove()
 	}
 }
 
@@ -83,14 +85,14 @@ export async function attempt(fn) {
 	try {
 		return await fn()
 	} catch (e) {
-		toast(e instanceof TypeError ? 'Keine Verbindung zum Server' : e.message)
+		toast(e instanceof TypeError ? t('Keine Verbindung zum Server') : e.message)
 		return null
 	}
 }
 
 export function dialog(title, ...content) {
 	const el = h('dialog', { onclose: () => { dialog.closed = performance.now(); el.remove() }, onclick: e => { if (e.target === el) el.close() } },
-		h('div.dialog-box', {}, h('header', {}, h('h2', {}, title), iconButton('x', 'Schließen', () => el.close())), ...content))
+		h('div.dialog-box', {}, h('header', {}, h('h2', {}, title), iconButton('x', t('Schließen'), () => el.close())), ...content))
 	document.body.append(el)
 	el.showModal()
 	return el
@@ -136,7 +138,7 @@ export function toggleTheme() {
 	document.startViewTransition ? document.startViewTransition(go) : go()
 }
 export function themeButton() {
-	const b = iconButton(isDark() ? 'sun' : 'moon', 'Hell oder dunkel', toggleTheme)
+	const b = iconButton(isDark() ? 'sun' : 'moon', t('Hell oder dunkel'), toggleTheme)
 	onTheme(() => b.replaceChildren(icon(isDark() ? 'sun' : 'moon')))
 	return b
 }
@@ -167,14 +169,14 @@ export const since = ts => Date.now() + skew - ts
 // asks ist die Zahl seiner Fragen, die noch offen sind.
 const HOLD = { think: 180000, read: 120000, act: 60000, say: 20000 }
 export function stateOf(p, asks = 0) {
-	if (!p?.last) return { key: 'away', text: 'noch nicht da' }
+	if (!p?.last) return { key: 'away', text: t('noch nicht da') }
 	const quiet = since(p.last)
-	if (p.doing === 'done') return { key: 'done', text: 'ist fertig' }
+	if (p.doing === 'done') return { key: 'done', text: t('ist fertig') }
 	// Wer nebenbei zuhört und trotzdem schreibt, arbeitet.
 	const ears = p.listening > 0 && !(['think', 'act'].includes(p.doing) && quiet < 20000)
-	if (ears || (p.doing === 'pause' && quiet < 45000)) return asks ? { key: 'waits', text: asks === 1 ? 'wartet auf deine Antwort' : `wartet auf ${asks} Antworten` } : { key: 'listens', text: 'hört zu' }
-	if (quiet < (HOLD[p.doing] || 0)) return p.doing === 'read' ? { key: 'reads', text: p.heard ? 'liest deine Antwort' : 'liest mit' } : { key: 'works', text: 'arbeitet' }
-	return { key: 'quiet', text: quiet < 90000 ? 'macht gerade nichts' : quiet < 3600000 ? `still seit ${Math.round(quiet / 60000)} Min` : `zuletzt ${ago(p.last)}` }
+	if (ears || (p.doing === 'pause' && quiet < 45000)) return asks ? { key: 'waits', text: asks === 1 ? t('wartet auf deine Antwort') : t('wartet auf {n} Antworten', { n: asks }) } : { key: 'listens', text: t('hört zu') }
+	if (quiet < (HOLD[p.doing] || 0)) return p.doing === 'read' ? { key: 'reads', text: p.heard ? t('liest deine Antwort') : t('liest mit') } : { key: 'works', text: t('arbeitet') }
+	return { key: 'quiet', text: quiet < 90000 ? t('macht gerade nichts') : quiet < 3600000 ? t('still seit {n} Min', { n: Math.round(quiet / 60000) }) : t('zuletzt {when}', { when: ago(p.last) }) }
 }
 export const isBusy = key => key === 'works' || key === 'reads'
 export const isHere = key => isBusy(key) || key === 'waits' || key === 'listens'

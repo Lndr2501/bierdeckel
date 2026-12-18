@@ -1,5 +1,6 @@
 // Suche über alle Bretter (⌘K oder Strg K). Karten des offenen Bretts kommen sofort, der Rest vom Server.
 import { h, icon, api, dialog } from './util.js'
+import { t as tr } from './i18n.js'
 
 const cut = t => (t || '').replace(/[*_`>#|]+/g, ' ').replace(/\s+/g, ' ').trim()
 function marked(text, words) {
@@ -14,11 +15,11 @@ export function openSearch({ board, local = () => [], go, everywhere = true } = 
 	if (document.querySelector('dialog[open]')) return
 	let hits = [], at = 0, run = 0
 	const list = h('ul.hits', { role: 'listbox' })
-	const input = h('input', { type: 'text', enterkeyhint: 'go', placeholder: everywhere ? 'In allen Brettern suchen' : 'Auf diesem Brett suchen', 'aria-label': 'Suchen', autocomplete: 'off', spellcheck: false, oninput: find, onkeydown: e => {
+	const input = h('input', { type: 'text', enterkeyhint: 'go', placeholder: everywhere ? tr('In allen Brettern suchen') : tr('Auf diesem Brett suchen'), 'aria-label': tr('Suchen'), autocomplete: 'off', spellcheck: false, oninput: find, onkeydown: e => {
 		if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); at = (at + (e.key === 'ArrowDown' ? 1 : -1) + hits.length) % Math.max(hits.length, 1); paint() }
 		if (e.key === 'Enter' && hits[at]) { e.preventDefault(); open(hits[at]) }
 	} })
-	const d = dialog('Suche', h('div.search-field', {}, icon('search'), input), list)
+	const d = dialog(tr('Suche'), h('div.search-field', {}, icon('search'), input), list)
 	d.classList.add('search')
 	input.focus()
 
@@ -30,8 +31,8 @@ export function openSearch({ board, local = () => [], go, everywhere = true } = 
 	}
 	function draw(w) {
 		list.replaceChildren(...hits.map(x => h('li', {}, h('a', { role: 'option', href: `/b/${x.board}${x.card ? `#${x.card}` : ''}`, onclick: e => { if (e.metaKey || e.ctrlKey) return; e.preventDefault(); open(x) } },
-			h('b', {}, marked(x.title, w)), h('small', {}, x.card ? [x.board === board ? null : `${x.boardTitle}${x.line ? ': ' : ''}`, x.line && marked(x.line, w), !x.line && x.board === board && `von ${x.by}`] : 'Ganzes Brett')))),
-		...(w.length && !hits.length ? [h('li.none', {}, 'Nichts gefunden')] : []))
+			h('b', {}, marked(x.title, w)), h('small', {}, x.card ? [x.board === board ? null : `${x.boardTitle}${x.line ? ': ' : ''}`, x.line && marked(x.line, w), !x.line && x.board === board && tr('von {name}', { name: x.by })] : tr('Ganzes Brett'))))),
+		...(w.length && !hits.length ? [h('li.none', {}, tr('Nichts gefunden'))] : []))
 		paint()
 	}
 	function paint() {

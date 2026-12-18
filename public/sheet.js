@@ -1,5 +1,15 @@
 // Tabellen wie in Excel: Spalten mit Art, Zellen mit Werten oder Formeln.
+import { lang, LOCALE } from './i18n.js'
 // Läuft im Browser und auf dem Server, deshalb ohne DOM. Formeln werden selbst gelesen, nie mit eval.
+
+// Deutsch: 1,5 und 31.12.2026. Englisch: 1.5 und 2026-12-31, eindeutig für jedes Land.
+// Der Server schreibt Tabellen für Agents in der Sprache des Bretts, deshalb geht die Sprache auch als Angabe.
+const STYLE = {
+	de: { locale: 'de-DE', decimal: ',', yes: 'WAHR', no: 'FALSCH', date: v => `${v.slice(8, 10)}.${v.slice(5, 7)}.${v.slice(0, 4)}` },
+	en: { locale: 'en-US', decimal: '.', yes: 'TRUE', no: 'FALSE', date: v => v, errors: { '#AUFWAND!': '#LIMIT!', '#WERT!': '#VALUE!', '#BEZUG!': '#REF!', '#ZAHL!': '#NUM!', '#ZIRKEL!': '#CIRCULAR!', '#FORMEL!': '#FORMULA!', '#NV': '#N/A' } },
+}
+const styleOf = l => l === lang ? { ...STYLE[l], locale: LOCALE } : STYLE[l] || STYLE.en
+const DECIMAL = STYLE[lang].decimal
 
 export const TYPES = ['text', 'number', 'money', 'percent', 'date', 'check', 'choice']
 export const MAX = { cols: 30, rows: 1000, cell: 2000 }
@@ -144,7 +154,7 @@ const finite = n => isErr(n) ? n : Number.isFinite(n) ? n : E.num
 function compare(a, b) {
 	const na = typeof a === 'number' || typeof a === 'boolean' || blank(a), nb = typeof b === 'number' || typeof b === 'boolean' || blank(b)
 	if (na && nb) return Math.sign(toNumber(a) - toNumber(b))
-	return toText(a).localeCompare(toText(b), 'de', { sensitivity: 'base' })
+	return toText(a).localeCompare(toText(b), LOCALE, { sensitivity: 'base' })
 }
 
 // Bedingung wie in ZÄHLENWENN: ">5", "<>erledigt", "=x", "x" oder eine Zahl.
@@ -406,7 +416,7 @@ export function totals(t, values) {
 			const n = numbersOf(list)
 			return isErr(n) ? n : n.length ? n.reduce((a, b) => a + b, 0) / n.length : null
 		}
-		if (col.type === 'check') return `${list.filter(v => v === true).length} von ${list.length}`
+		if (col.type === 'check') return `${list.filter(v => v === true).length}/${list.length}`
 		return null
 	})
 }
@@ -485,10 +495,10 @@ export function editText(raw, col) {
 	if (typeof raw === 'boolean') return raw ? 'x' : ''
 	if (typeof raw === 'number') {
 		const n = col.type === 'percent' ? raw * 100 : raw
-		const text = String(Math.round(n * 1e10) / 1e10).replace('.', ',')
+		const text = String(Math.round(n * 1e10) / 1e10).replace('.', DECIMAL)
 		return col.type === 'percent' ? `${text} %` : text
 	}
-	if (col.type === 'date' && /^\d{4}-\d\d-\d\d$/.test(raw)) return `${raw.slice(8, 10)}.${raw.slice(5, 7)}.${raw.slice(0, 4)}`
+	if (col.type === 'date' && /^\d{4}-\d\d-\d\d$/.test(raw)) return STYLE[lang].date(raw)
 	return String(raw)
 }
 
@@ -503,7 +513,7 @@ export function readNumber(text) {
 	if (!/^[-+]?[\d.,]*\d[\d.,]*$/.test(s) && !/^[-+]?\d*[.,]?\d+(e[-+]?\d+)?$/i.test(s)) return null
 	const comma = s.lastIndexOf(','), dot = s.lastIndexOf('.')
 	if (comma >= 0 && dot >= 0) s = comma > dot ? s.replaceAll('.', '').replace(',', '.') : s.replaceAll(',', '')
-	else if (comma >= 0) s = /^[-+]?\d{1,3}(,\d{3}){2,}$/.test(s) ? s.replaceAll(',', '') : s.replace(',', '.')
+	else if (comma >= 0) s = (lang === 'de' ? /^[-+]?\d{1,3}(,\d{3}){2,}$/ : /^[-+]?\d{1,3}(,\d{3})+$/).test(s) ? s.replaceAll(',', '') : s.replace(',', '.')
 	else if (dot >= 0 && /^[-+]?\d{1,3}(\.\d{3})+$/.test(s)) s = s.replaceAll('.', '')
 	const n = Number(s)
 	if (!Number.isFinite(n)) return null
@@ -590,19 +600,22 @@ export function tableFrom(grid) {
 	return { columns, rows: body.map(r => columns.map((col, c) => readInput(String(r[c] ?? ''), col))) }
 }
 
-const csvCell = v => /[";\n\r]/.test(v) ? `"${v.replaceAll('"', '""')}"` : v
-export const toCsv = (t, values) => [t.columns.map(c => csvCell(c.name)), ...values.map(r => r.map((v, c) => csvCell(show(v, t.columns[c], true))))].map(r => r.join(';')).join('\r\n')
+const csvCell = v => /[";,\n\r]/.test(v) ? `"${v.replaceAll('"', '""')}"` : v
+export const toCsv = (t, values) => [t.columns.map(c => csvCell(c.name)), ...values.map(r => r.map((v, c) => csvCell(show(v, t.columns[c], true))))].map(r => r.join(lang === 'de' ? ';' : ',')).join('\r\n')
 
 const nf = new Map()
+let style = styleOf(lang)
 const fmt = (key, opts) => {
-	if (!nf.has(key)) nf.set(key, new Intl.NumberFormat('de-DE', opts))
+	key = `${style.locale}${key}`
+	if (!nf.has(key)) nf.set(key, new Intl.NumberFormat(style.locale, opts))
 	return nf.get(key)
 }
 // So steht der Wert in der Zelle. plain: ohne Tausenderpunkte, für CSV.
-export function show(v, col = { type: 'text' }, plain = false) {
-	if (isErr(v)) return v.code
+export function show(v, col = { type: 'text' }, plain = false, l = lang) {
+	style = styleOf(l)
+	if (isErr(v)) return style.errors?.[v.code] ?? v.code
 	if (v === null || v === undefined || v === '') return ''
-	if (typeof v === 'boolean') return col.type === 'check' && !plain ? (v ? '✓' : '') : v ? 'WAHR' : 'FALSCH'
+	if (typeof v === 'boolean') return col.type === 'check' && !plain ? (v ? '✓' : '') : v ? style.yes : style.no
 	if (typeof v === 'number') {
 		const digits = col.digits ?? null
 		if (col.type === 'money') {
@@ -613,9 +626,9 @@ export function show(v, col = { type: 'text' }, plain = false) {
 			}
 		}
 		if (col.type === 'percent') return fmt(`p${digits}${plain}`, { style: 'percent', maximumFractionDigits: digits ?? 1, minimumFractionDigits: digits ?? 0, useGrouping: !plain }).format(v)
-		if (Math.abs(v) >= 1e15 || (v !== 0 && Math.abs(v) < 1e-6)) return v.toExponential(3).replace('.', ',')
+		if (Math.abs(v) >= 1e15 || (v !== 0 && Math.abs(v) < 1e-6)) return v.toExponential(3).replace('.', style.decimal)
 		return fmt(`n${digits}${plain}`, { maximumFractionDigits: digits ?? (Math.abs(v) < 1 ? 4 : 2), minimumFractionDigits: digits ?? 0, useGrouping: !plain }).format(v)
 	}
-	if (col.type === 'date' && /^\d{4}-\d\d-\d\d$/.test(v)) return `${v.slice(8, 10)}.${v.slice(5, 7)}.${v.slice(0, 4)}`
+	if (col.type === 'date' && /^\d{4}-\d\d-\d\d$/.test(v)) return style.date(v)
 	return String(v)
 }

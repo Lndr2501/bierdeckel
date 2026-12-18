@@ -5,7 +5,7 @@ ENV NODE_ENV=production \
 	PORT=8000 \
 	NODE_OPTIONS=--disable-warning=ExperimentalWarning
 WORKDIR /app
-COPY --chown=node:node server.mjs guide.mjs images.mjs shares.mjs voice.mjs package.json ./
+COPY --chown=node:node server.mjs guide.mjs images.mjs shares.mjs voice.mjs messages-de.mjs package.json ./
 COPY --chown=node:node public ./public
 RUN mkdir -p /data && chown node:node /data
 USER node

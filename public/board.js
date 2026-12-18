@@ -6,6 +6,7 @@ import { openSearch, onSearchKey } from './search.js'
 import { KINDS, s as svgEl } from './kinds.js'
 import { emptyTable, looksLikeTable } from './table.js'
 import { readDelimited, tableFrom } from './sheet.js'
+import { t as tr, plural, LOCALE } from './i18n.js'
 
 const COL = 300, GAP = 16, PAD = 20, SECTION = COL * 2 + GAP + PAD * 2, GUTTER = 64, HEAD = 64
 const FAR = 0.5 // darunter zeigen Karten nur noch ihren Kern
@@ -34,9 +35,9 @@ export function openBoard(boardId, app) {
 
 	// ------------------------------------------------------------ Gerüst
 
-	const titleEl = h('button.board-title', { type: 'button', title: 'Titel und Auftrag ändern', onclick: editBoard })
+	const titleEl = h('button.board-title', { type: 'button', title: tr('Titel und Auftrag ändern'), onclick: editBoard })
 	const agentsEl = h('div.agents')
-	const waitingBtn = h('button.waiting', { type: 'button', hidden: true, title: 'Zur nächsten offenen Frage', onclick: nextOpen })
+	const waitingBtn = h('button.waiting', { type: 'button', hidden: true, title: tr('Zur nächsten offenen Frage'), onclick: nextOpen })
 	const arrows = svgEl('svg', { class: 'arrows' })
 	arrows.innerHTML = '<defs><marker id="tip" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1 8 5 1 9" fill="none" stroke="context-stroke" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>'
 	const tags = h('div.arrow-tags')
@@ -46,40 +47,41 @@ export function openBoard(boardId, app) {
 	const viewport = h('div.viewport', { tabindex: -1 }, dots, world)
 	const emptyEl = h('div.start', { hidden: true })
 	const modeEl = h('div.mode', { hidden: true })
-	const dropEl = h('div.dropzone', { hidden: true }, h('p', {}, icon('image'), 'Bild hier ablegen'))
+	const dropEl = h('div.dropzone', { hidden: true }, h('p', {}, icon('image'), tr('Bild hier ablegen')))
 	const guestEl = h('span.guest', { hidden: true })
-	const zoomEl = h('button.zoom', { type: 'button', title: 'Auf 100 % stellen', onclick: () => zoomTo(1) })
-	const followBtn = h('button.tool', { type: 'button', title: 'Zum Stift des Agents fliegen und ihm folgen', onclick: toggleFollow }, icon('locate-fixed'), h('span', {}, 'Mitlaufen'))
+	const joinBtn = h('button.btn.primary', { type: 'button', hidden: true, onclick: joinDialog }, icon('user-plus'), h('span', {}, tr('Mitmachen')))
+	const zoomEl = h('button.zoom', { type: 'button', title: tr('Auf 100 % stellen'), onclick: () => zoomTo(1) })
+	const followBtn = h('button.tool', { type: 'button', title: tr('Zum Stift des Agents fliegen und ihm folgen'), onclick: toggleFollow }, icon('locate-fixed'), h('span', {}, tr('Mitlaufen')))
 	const picker = h('input', { type: 'file', accept: 'image/*', multiple: true, hidden: true, onchange: () => { addImages([...picker.files]); picker.value = '' } })
-	const tools = h('div.tools', { role: 'toolbar', 'aria-label': 'Werkzeuge' },
-		h('button.tool.only-write', { type: 'button', title: 'Notiz (N). Oder doppelt aufs Brett klicken.', onclick: () => startDraft() }, icon('sticky-note'), h('span', {}, 'Notiz')),
-		h('button.tool.only-write', { type: 'button', title: 'Bild hinzufügen. Einfügen und Reinziehen geht auch.', onclick: () => picker.click() }, icon('image'), h('span', {}, 'Bild')),
-		h('button.tool.only-write', { type: 'button', title: 'Tabelle wie in Excel. Aus Excel kopierte Zellen kannst du auch einfach aufs Brett einfügen.', onclick: () => newTable() }, icon('sheet'), h('span', {}, 'Tabelle')),
-		h('button.tool.only-write', { type: 'button', title: 'Neuer Bereich', onclick: newSection }, icon('square-dashed'), h('span', {}, 'Bereich')),
+	const tools = h('div.tools', { role: 'toolbar', 'aria-label': tr('Werkzeuge') },
+		h('button.tool.only-write', { type: 'button', title: tr('Notiz (N). Oder doppelt aufs Brett klicken.'), onclick: () => startDraft() }, icon('sticky-note'), h('span', {}, tr('Notiz'))),
+		h('button.tool.only-write', { type: 'button', title: tr('Bild hinzufügen. Einfügen und Reinziehen geht auch.'), onclick: () => picker.click() }, icon('image'), h('span', {}, tr('Bild'))),
+		h('button.tool.only-write', { type: 'button', title: tr('Tabelle wie in Excel. Aus Excel kopierte Zellen kannst du auch einfach aufs Brett einfügen.'), onclick: () => newTable() }, icon('sheet'), h('span', {}, tr('Tabelle'))),
+		h('button.tool.only-write', { type: 'button', title: tr('Neuer Bereich'), onclick: newSection }, icon('square-dashed'), h('span', {}, tr('Bereich'))),
 		h('span.rule.canvas-only.only-write'),
-		h('div.canvas-only.zoomer', {}, iconButton('minus', 'Kleiner', () => zoomTo(camera.target.z / 1.3)), zoomEl, iconButton('plus', 'Größer', () => zoomTo(camera.target.z * 1.3)), iconButton('maximize', 'Alles zeigen (F)', () => fit(true)), iconButton('layout-grid', 'Aufräumen', tidy, '.only-owner')),
+		h('div.canvas-only.zoomer', {}, iconButton('minus', tr('Kleiner'), () => zoomTo(camera.target.z / 1.3)), zoomEl, iconButton('plus', tr('Größer'), () => zoomTo(camera.target.z * 1.3)), iconButton('maximize', tr('Alles zeigen (F)'), () => fit(true)), iconButton('layout-grid', tr('Aufräumen'), tidy, '.only-owner')),
 		h('span.rule.canvas-only'),
-		followBtn, iconButton('maximize-2', 'Vollbild (V)', () => setFull(true)), picker)
+		followBtn, iconButton('maximize-2', tr('Vollbild (V)'), () => setFull(true)), picker)
 	const feed = h('ol.feed')
 	const listenEl = h('p.listen')
 	const notifyBtn = h('button.notify.canvas-only', { type: 'button', onclick: toggleNotify })
-	const say = h('textarea', { rows: 1, placeholder: 'An alle Agents schreiben', 'aria-label': 'Nachricht an alle Agents', oninput: e => grow(e.target), onkeydown: e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendSay() } } })
-	const side = h('aside.side', { 'aria-label': 'Live-Verlauf' }, feed, h('div.say', {}, listenEl, notifyBtn, h('form.only-talk', { onsubmit: e => { e.preventDefault(); sendSay() } }, say, iconButton('send', 'Senden', sendSay, '.solid'))))
-	const tabs = h('nav.tabs', {}, ...[['board', 'Brett'], ['live', 'Live']].map(([id, label]) => h('button', { type: 'button', 'data-tab': id, onclick: () => showTab(id) }, label)))
-	const offline = h('div.offline', { hidden: true }, 'Verbindung weg, ich versuche es weiter')
-	const tourText = h('button.tour-text', { type: 'button', title: 'Ganzes Brett zeigen (F)', onclick: () => fit(true) })
-	const tourFollow = h('button.icon-btn', { type: 'button', title: 'Mitlaufen', 'aria-label': 'Mitlaufen', onclick: toggleFollow }, icon('locate-fixed'))
-	const playBtn = iconButton('play', 'Film abspielen (Z)', () => film.active ? film.toggle() : startFilm())
-	const soundBtn = iconButton('volume-2', 'Stimme (T)', voiceDialog)
+	const say = h('textarea', { rows: 1, placeholder: tr('An alle Agents schreiben'), 'aria-label': tr('Nachricht an alle Agents'), oninput: e => grow(e.target), onkeydown: e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendSay() } } })
+	const side = h('aside.side', { 'aria-label': tr('Live-Verlauf') }, feed, h('div.say', {}, listenEl, notifyBtn, h('form.only-talk', { onsubmit: e => { e.preventDefault(); sendSay() } }, say, iconButton('send', tr('Senden'), sendSay, '.solid'))))
+	const tabs = h('nav.tabs', {}, ...[['board', tr('Brett')], ['live', 'Live']].map(([id, label]) => h('button', { type: 'button', 'data-tab': id, onclick: () => showTab(id) }, label)))
+	const offline = h('div.offline', { hidden: true }, tr('Verbindung weg, ich versuche es weiter'))
+	const tourText = h('button.tour-text', { type: 'button', title: tr('Ganzes Brett zeigen (F)'), onclick: () => fit(true) })
+	const tourFollow = h('button.icon-btn', { type: 'button', title: tr('Mitlaufen'), 'aria-label': tr('Mitlaufen'), onclick: toggleFollow }, icon('locate-fixed'))
+	const playBtn = iconButton('play', tr('Film abspielen (Z)'), () => film.active ? film.toggle() : startFilm())
+	const soundBtn = iconButton('volume-2', tr('Stimme (T)'), voiceDialog)
 	const speedOut = h('output', {})
 	// Nach dem Ziehen den Fokus abgeben, damit Leertaste und Pfeile wieder den Film steuern.
-	const speedIn = h('input', { type: 'range', ...SPEED, 'aria-label': 'Geschwindigkeit', oninput: e => setSpeed(+e.target.value), onpointerup: e => e.target.blur() })
-	const speedEl = h('label.speed', { title: 'Geschwindigkeit (+ und −), Doppelklick für normal', ondblclick: () => setSpeed(1) }, speedIn, speedOut)
+	const speedIn = h('input', { type: 'range', ...SPEED, 'aria-label': tr('Geschwindigkeit'), oninput: e => setSpeed(+e.target.value), onpointerup: e => e.target.blur() })
+	const speedEl = h('label.speed', { title: tr('Geschwindigkeit (+ und −), Doppelklick für normal'), ondblclick: () => setSpeed(1) }, speedIn, speedOut)
 	const captionEl = h('p.caption', { 'aria-live': 'off' })
 	const chapterEl = h('div.chapter', { hidden: true })
-	const stageBar = h('div.stage-bar', { role: 'toolbar', 'aria-label': 'Vollbild' },
-		iconButton('chevron-left', 'Zurück (Pfeil links)', () => step(-1)), tourText, iconButton('chevron-right', 'Weiter (Pfeil rechts)', () => step(1)), h('span.rule'),
-		playBtn, tourFollow, speedEl, soundBtn, iconButton('shrink', 'Vollbild beenden (Esc)', () => setFull(false)))
+	const stageBar = h('div.stage-bar', { role: 'toolbar', 'aria-label': tr('Vollbild') },
+		iconButton('chevron-left', tr('Zurück (Pfeil links)'), () => step(-1)), tourText, iconButton('chevron-right', tr('Weiter (Pfeil rechts)'), () => step(1)), h('span.rule'),
+		playBtn, tourFollow, speedEl, soundBtn, iconButton('shrink', tr('Vollbild beenden (Esc)'), () => setFull(false)))
 
 	const camera = createCamera({ world, viewport, calm, onMove: moved, limit })
 	const film = createFilm({ url, captionEl, host: {
@@ -94,15 +96,15 @@ export function openBoard(boardId, app) {
 	if (localStorage.getItem('side') === '0' || (innerWidth < 1180 && localStorage.getItem('side') !== '1')) document.body.classList.add('no-side')
 	app.replaceChildren(h('div.board', {}, viewport,
 		h('header.head', {},
-			h('div.pill', {}, h('a.icon-btn.only-account', { href: '/', title: 'Alle Bretter', 'aria-label': 'Alle Bretter' }, icon('arrow-left')), titleEl), agentsEl, h('span.grow'), waitingBtn,
+			h('div.pill', {}, h('a.icon-btn.only-account', { href: '/', title: tr('Alle Bretter'), 'aria-label': tr('Alle Bretter') }, icon('arrow-left')), titleEl), agentsEl, h('span.grow'), waitingBtn,
 			h('div.pill', {},
-				iconButton('search', 'Suchen (Strg K)', find),
-				iconButton('list-checks', 'Stand: was ist offen, was ist entschieden (S)', standDialog),
+				iconButton('search', tr('Suchen (Strg K)'), find),
+				iconButton('list-checks', tr('Stand: was ist offen, was ist entschieden (S)'), standDialog),
 				h('span.theme-slot', {}, themeButton()),
-				iconButton('panel-right', 'Verlauf ein- und ausblenden', () => {
+				iconButton('panel-right', tr('Verlauf ein- und ausblenden'), () => {
 					localStorage.setItem('side', document.body.classList.toggle('no-side') ? '0' : '1')
 				}, '.canvas-only'),
-				guestEl, h('button.btn.primary.only-write', { type: 'button', onclick: shareDialog }, icon('link'), h('span', {}, 'Teilen')))),
+				guestEl, joinBtn, h('button.btn.primary.only-write', { type: 'button', onclick: shareDialog }, icon('link'), h('span', {}, tr('Teilen'))))),
 		tabs, side, emptyEl, modeEl, minimap.el, tools, captionEl, chapterEl, stageBar, offline, dropEl))
 	showTab('board')
 	setFollow(follow)
@@ -164,15 +166,16 @@ export function openBoard(boardId, app) {
 			film.voices = m.voices
 			filmChanged()
 			syncClock(m.now)
-			Object.assign(s, { board: m.board, actors: m.actors, presence: m.presence, me: m.me, owner: m.owner, role: m.role, share: m.share, member: m.member, host: m.host, link: m.link, events: m.events })
+			Object.assign(s, { board: m.board, actors: m.actors, presence: m.presence, me: m.me, owner: m.owner, role: m.role, share: m.share, member: m.member, visitor: m.visitor, host: m.host, link: m.link, events: m.events })
 			document.body.classList.toggle('no-talk', !can('talk'))
 			document.body.classList.toggle('no-write', !can('write'))
 			document.body.classList.toggle('no-owner', !s.owner)
 			document.body.classList.toggle('no-account', !s.owner && !s.member)
 			guestEl.hidden = !s.role
+			drawJoin()
 			drawNotify()
-			guestEl.textContent = { view: 'Nur ansehen', talk: 'Mitreden', work: 'Mitarbeiten' }[s.role] || ''
-			guestEl.title = s.role ? `Du bist als „${s.me}“ hier${m.expires ? `, bis ${new Date(m.expires).toLocaleString('de-DE', { dateStyle: 'medium', timeStyle: 'short' })}` : ''}` : ''
+			guestEl.textContent = s.visitor ? tr('Öffentlich') : { view: tr('Nur ansehen'), talk: tr('Mitreden'), work: tr('Mitarbeiten') }[s.role] || ''
+			guestEl.title = !s.role ? '' : m.expires ? tr('Du bist als „{name}“ hier, bis {date}', { name: s.me, date: new Date(m.expires).toLocaleString(LOCALE, { dateStyle: 'medium', timeStyle: 'short' }) }) : tr('Du bist als „{name}“ hier', { name: s.me })
 			for (const [key, list] of [['sections', m.sections], ['cards', m.cards], ['links', m.links]]) {
 				const ids = new Set(list.map(i => i.id))
 				for (const id of s[key].keys()) if (!ids.has(id)) drop(id)
@@ -188,6 +191,7 @@ export function openBoard(boardId, app) {
 			header()
 		} else if (m.type === 'board') {
 			Object.assign(s.board, m.board)
+			drawJoin()
 			header()
 		} else if (m.type === 'presence') {
 			const { type, name, ...p } = m
@@ -281,9 +285,9 @@ export function openBoard(boardId, app) {
 	function drawSection(el, x) {
 		el.replaceChildren(
 			h('header', {}, h('h2', {}, x.title), h('div.section-tools', {},
-				can('write') && iconButton('plus', `Notiz in „${x.title}“`, () => startDraft({ section: x.id })),
-				ours(x) && iconButton('pencil', 'Umbenennen', () => renameSection(x)),
-				ours(x) && iconButton('trash-2', 'Bereich löschen', () => remove('sections', x.id, `„${x.title}“ gelöscht`)))),
+				can('write') && iconButton('plus', tr('Notiz in „{title}“', { title: x.title }), () => startDraft({ section: x.id })),
+				ours(x) && iconButton('pencil', tr('Umbenennen'), () => renameSection(x)),
+				ours(x) && iconButton('trash-2', tr('Bereich löschen'), () => remove('sections', x.id, tr('„{title}“ gelöscht', { title: x.title }))))),
 			h('div.intro', {}, x.text && h('p', {}, x.text)))
 	}
 
@@ -326,7 +330,7 @@ export function openBoard(boardId, app) {
 			// Eine Karte, die sich nicht zeichnen lässt, darf nicht das ganze Brett mitreißen.
 			try { el.media = KINDS[c.kind]?.(c, ctxOf()) || null } catch (e) {
 				console.error(c.id, e)
-				el.media = h('p.error', {}, 'Diese Karte lässt sich nicht zeichnen.')
+				el.media = h('p.error', {}, tr('Diese Karte lässt sich nicht zeichnen.'))
 			}
 		}
 		el.media?.update?.(c)
@@ -337,21 +341,21 @@ export function openBoard(boardId, app) {
 		el.reply ||= replyForm(c)
 		const parts = [
 			c.kind === 'image' && el.media,
-			h('div.by', {}, mark(s.actors[c.by]?.color), h('b', {}, c.by === s.me ? 'Du' : c.by), h('time', { title: new Date(c.ts).toLocaleString('de-DE') }, clock(c.ts)), isOpen(c) && h('span.needs', {}, s.role ? `wartet auf ${s.host}` : 'wartet auf dich')),
+			h('div.by', {}, mark(s.actors[c.by]?.color), h('b', {}, c.by === s.me ? tr('Du') : c.by), h('time', { title: new Date(c.ts).toLocaleString(LOCALE) }, clock(c.ts)), isOpen(c) && h('span.needs', {}, s.role ? tr('wartet auf {name}', { name: s.host }) : tr('wartet auf dich'))),
 			c.title && h('h3', { 'data-write': true }, c.title),
 			c.text && markdown(c.text),
 			c.kind !== 'image' && el.media,
-			votes.length > 0 && h('div.votes', {}, [[1, 'thumbs-up', 'Dafür'], [-1, 'thumbs-down', 'Dagegen']].map(([v, i, l]) => tally(v).length ? h(`span${mine === v ? '.mine' : ''}`, { title: `${l}: ${tally(v).join(', ')}` }, icon(i), tally(v).map(n => n === s.me ? 'du' : n).join(', ')) : null)),
-			c.comments.length > 0 && h('ul.comments', {}, c.comments.map(k => h('li', { style: penOf(k.by) }, mark(s.actors[k.by]?.color), h('div', {}, h('b', {}, k.by === s.me ? 'Du' : k.by), markdown(k.text))))),
+			votes.length > 0 && h('div.votes', {}, [[1, 'thumbs-up', tr('Dafür')], [-1, 'thumbs-down', tr('Dagegen')]].map(([v, i, l]) => tally(v).length ? h(`span${mine === v ? '.mine' : ''}`, { title: `${l}: ${tally(v).join(', ')}` }, icon(i), tally(v).map(n => n === s.me ? 'du' : n).join(', ')) : null)),
+			c.comments.length > 0 && h('ul.comments', {}, c.comments.map(k => h('li', { style: penOf(k.by) }, mark(s.actors[k.by]?.color), h('div', {}, h('b', {}, k.by === s.me ? tr('Du') : k.by), markdown(k.text))))),
 			can('talk') && el.reply,
-			h('div.card-tools', { role: 'toolbar', 'aria-label': 'Karte' },
-				can('talk') && iconButton('message-circle', 'Antworten', () => { select(c.id); el.querySelector('.reply textarea')?.focus({ preventScroll: !isList() }) }),
-				can('talk') && iconButton('thumbs-up', 'Dafür', () => vote(1), mine === 1 ? '.on' : ''),
-				can('talk') && iconButton('thumbs-down', 'Dagegen', () => vote(-1), mine === -1 ? '.on' : ''),
-				can('write') && iconButton('spline', 'Pfeil ziehen', () => startConnect(c.id), '.canvas-only'),
-				VISUAL.includes(c.kind) && (c.kind === 'table' ? iconButton('sheet', ours(c) ? 'Tabelle bearbeiten' : 'Tabelle groß zeigen', () => enlarge(c)) : iconButton('expand', 'Groß zeigen', () => enlarge(c))),
-				ours(c) && iconButton('pencil', 'Bearbeiten', () => edit(c.id)),
-				ours(c) && iconButton('trash-2', 'Löschen', () => remove('cards', c.id, 'Karte gelöscht'))),
+			h('div.card-tools', { role: 'toolbar', 'aria-label': tr('Karte') },
+				can('talk') && iconButton('message-circle', tr('Antworten'), () => { select(c.id); el.querySelector('.reply textarea')?.focus({ preventScroll: !isList() }) }),
+				can('talk') && iconButton('thumbs-up', tr('Dafür'), () => vote(1), mine === 1 ? '.on' : ''),
+				can('talk') && iconButton('thumbs-down', tr('Dagegen'), () => vote(-1), mine === -1 ? '.on' : ''),
+				can('write') && iconButton('spline', tr('Pfeil ziehen'), () => startConnect(c.id), '.canvas-only'),
+				VISUAL.includes(c.kind) && (c.kind === 'table' ? iconButton('sheet', ours(c) ? tr('Tabelle bearbeiten') : tr('Tabelle groß zeigen'), () => enlarge(c)) : iconButton('expand', tr('Groß zeigen'), () => enlarge(c))),
+				ours(c) && iconButton('pencil', tr('Bearbeiten'), () => edit(c.id)),
+				ours(c) && iconButton('trash-2', tr('Löschen'), () => remove('cards', c.id, tr('Karte gelöscht')))),
 			!el.classList.contains('visual') && gist(c),
 		].filter(Boolean)
 		// Nur Geändertes tauschen: Umhängen würde Entwürfe (iframes) neu laden und das Antwortfeld leeren.
@@ -360,7 +364,7 @@ export function openBoard(boardId, app) {
 	}
 
 	function replyForm(c) {
-		const t = h('textarea', { rows: 1, placeholder: c.kind === 'question' ? 'Deine Antwort' : 'Antworten', 'aria-label': 'Antworten', oninput: e => grow(e.target), onkeydown: e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); go() } } })
+		const t = h('textarea', { rows: 1, placeholder: c.kind === 'question' ? tr('Deine Antwort') : tr('Antworten'), 'aria-label': tr('Antworten'), oninput: e => grow(e.target), onkeydown: e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); go() } } })
 		const go = () => t.value.trim() && attempt(async () => {
 			const text = t.value.trim()
 			const was = isOpen(c)
@@ -369,7 +373,7 @@ export function openBoard(boardId, app) {
 			t.value = ''
 			grow(t)
 		})
-		return h('form.reply', { onsubmit: e => { e.preventDefault(); go() } }, t, iconButton('send', 'Senden', go, '.solid'))
+		return h('form.reply', { onsubmit: e => { e.preventDefault(); go() } }, t, iconButton('send', tr('Senden'), go, '.solid'))
 	}
 
 	onTheme(() => { for (const el of nodes.values()) el.media?.theme?.() })
@@ -379,7 +383,7 @@ export function openBoard(boardId, app) {
 		const el = KINDS[c.kind](c, { ...ctxOf(), resize() {}, broken() {}, large: true })
 		if (c.kind === 'mock') el.style.height = '100%'
 		const box = h(`div.large.large-${c.kind}`, { style: penOf(c.by) }, el)
-		const d = dialog(c.title || 'Bild', box)
+		const d = dialog(c.title || tr('Bild'), box)
 		d.classList.add('big')
 		el.play?.()
 		// Tabellen bleiben live: Was andere ändern, kommt hier an.
@@ -616,9 +620,9 @@ export function openBoard(boardId, app) {
 	function arrowDialog(l) {
 		if (!ours(l)) return
 		const input = h('input', { id: 'arrow-label', value: l.label, maxlength: 80, autocomplete: 'off' })
-		const d = dialog('Pfeil', h('form', { onsubmit: e => { e.preventDefault(); attempt(async () => { await api(url(`/links/${l.id}`), 'PATCH', { label: input.value }); d.close() }) } },
-			h('label', { for: 'arrow-label' }, 'Beschriftung'), input,
-			h('footer', {}, h('button.btn', { type: 'button', onclick: () => { d.close(); remove('links', l.id, 'Pfeil gelöscht') } }, icon('trash-2'), 'Löschen'), h('button.btn.primary', {}, 'Speichern'))))
+		const d = dialog(tr('Pfeil'), h('form', { onsubmit: e => { e.preventDefault(); attempt(async () => { await api(url(`/links/${l.id}`), 'PATCH', { label: input.value }); d.close() }) } },
+			h('label', { for: 'arrow-label' }, tr('Beschriftung')), input,
+			h('footer', {}, h('button.btn', { type: 'button', onclick: () => { d.close(); remove('links', l.id, tr('Pfeil gelöscht')) } }, icon('trash-2'), tr('Löschen')), h('button.btn.primary', {}, tr('Speichern')))))
 		input.focus()
 	}
 
@@ -708,7 +712,7 @@ export function openBoard(boardId, app) {
 		const name = Object.keys(s.presence).filter(n => !s.actors[n]?.human && penSpot(n)).sort((a, b) => rank(a) - rank(b) || s.presence[b].last - s.presence[a].last)[0]
 		if (follow && (!name || (followed === penSpot(name) && penInView(name)))) return setFollow(false)
 		setFollow(true)
-		name ? goToPen(name) : toast('Hier war noch kein Agent. Sobald einer schreibt, fliegt die Ansicht mit.')
+		name ? goToPen(name) : toast(tr('Hier war noch kein Agent. Sobald einer schreibt, fliegt die Ansicht mit.'))
 	}
 	function penInView(name) {
 		if (isList()) return true
@@ -946,10 +950,10 @@ export function openBoard(boardId, app) {
 		const x = i >= 0 && s.sections.get(list[i].section)
 		if (film.active) {
 			const x = film.now, { at, total } = film.place, left = total - at - 1
-			tourText.replaceChildren(h('b', {}, x && labelOf(x) || s.board.title || ''), h('span', {}, film.paused ? 'Pause' : film.mode === 'live' ? (left > 0 ? `live, noch ${left} dahinter` : 'live') : `${at + 1} von ${total}`))
+			tourText.replaceChildren(h('b', {}, x && labelOf(x) || s.board.title || ''), h('span', {}, film.paused ? tr('Pause') : film.mode === 'live' ? (left > 0 ? tr('live, noch {n} dahinter', { n: left }) : 'live') : tr('{at} von {total}', { at: at + 1, total })))
 			return stageBar.style.setProperty('--p', film.mode === 'film' && total ? (at + 1) / total : 0)
 		}
-		tourText.replaceChildren(h('b', {}, i < 0 ? s.board.title || '' : x ? x.title : 'Frei auf dem Brett'), h('span', {}, i < 0 ? `${list.length} Karten` : `${i + 1} von ${list.length}`))
+		tourText.replaceChildren(h('b', {}, i < 0 ? s.board.title || '' : x ? x.title : tr('Frei auf dem Brett')), h('span', {}, i < 0 ? plural(list.length, '1 Karte', '{n} Karten') : tr('{at} von {total}', { at: i + 1, total: list.length })))
 		stageBar.style.setProperty('--p', list.length && i >= 0 ? (i + 1) / list.length : 0)
 	}
 	let sleep = 0
@@ -964,13 +968,13 @@ export function openBoard(boardId, app) {
 	// ------------------------------------------------------------ Film
 
 	// Das ganze Brett als Video: erst der Überblick, dann Karte für Karte in Leserichtung, am Ende wieder der Überblick.
-	const labelOf = x => x.kind === 'intro' || x.kind === 'end' ? s.board.title : s.cards.get(x.id)?.title || 'Notiz'
+	const labelOf = x => x.kind === 'intro' || x.kind === 'end' ? s.board.title : s.cards.get(x.id)?.title || tr('Notiz')
 	const speakerOf = name => Object.keys(s.actors).filter(n => !s.actors[n].human).indexOf(name)
 	const sceneOf = c => ({ kind: 'card', id: c.id, by: c.by, ask: { card: c.id }, speaker: speakerOf(c.by), rev: c.rev })
 	let followAfter = false
 	function startFilm() {
 		const list = order()
-		if (!list.length) return toast('Hier gibt es noch nichts zu sehen')
+		if (!list.length) return toast(tr('Hier gibt es noch nichts zu sehen'))
 		if (!full) setFull(true)
 		const from = tour ? list.findIndex(c => c.id === tour) + 1 : 0
 		followAfter = follow
@@ -1018,7 +1022,7 @@ export function openBoard(boardId, app) {
 	function filmChanged() {
 		const on = film.active && !film.paused
 		playBtn.replaceChildren(icon(on ? 'pause' : 'play'))
-		playBtn.title = on ? 'Anhalten (Leertaste)' : film.active ? 'Weiter (Leertaste)' : 'Film abspielen (Z)'
+		playBtn.title = on ? tr('Anhalten (Leertaste)') : film.active ? tr('Weiter (Leertaste)') : tr('Film abspielen (Z)')
 		playBtn.setAttribute('aria-label', playBtn.title)
 		speedIn.value = film.speed()
 		speedOut.textContent = `${film.speed().toFixed(1).replace('.', ',')}×`
@@ -1040,14 +1044,14 @@ export function openBoard(boardId, app) {
 	function voiceDialog() {
 		film.unlock()
 		const radio = (value, label, on, change) => h('label', {}, h('input', { type: 'radio', name: 'voice', value, checked: on, onchange: change }), h('span', {}, label))
-		dialog('Stimme',
-			h('div.picks', {}, radio('', 'Ohne Ton', !film.soundOn(), () => film.set('sound', '0')),
+		dialog(tr('Stimme'),
+			h('div.picks', {}, radio('', tr('Ohne Ton'), !film.soundOn(), () => film.set('sound', '0')),
 				film.voices.map(v => radio(v.id, v.name, film.soundOn() && film.voice() === v.id, () => attempt(async () => {
 					film.set('voice', v.id)
 					film.set('sound', '1')
 					await film.sample(v.id)
 				})))),
-			h('p.small', {}, 'Antippen zum Anhören. Arbeiten mehrere Agents mit, bekommt jeder weitere eine eigene Stimme.')).classList.add('film-set')
+			h('p.small', {}, tr('Antippen zum Anhören. Arbeiten mehrere Agents mit, bekommt jeder weitere eine eigene Stimme.'))).classList.add('film-set')
 	}
 
 	// ------------------------------------------------------------ Ziehen
@@ -1215,7 +1219,7 @@ export function openBoard(boardId, app) {
 	async function addImages(list, at) {
 		if (!can('write')) return
 		const pictures = list.filter(f => f.type.startsWith('image/'))
-		if (!pictures.length) return toast('Das ist kein Bild')
+		if (!pictures.length) return toast(tr('Das ist kein Bild'))
 		const p = at || (() => { const [x, y] = centre(), b = viewport.getBoundingClientRect(); return toWorld({ clientX: b.left + x, clientY: b.top + y }) })()
 		const section = isList() ? [...s.sections.values()].sort(byOrder).at(-1)?.id : sectionAt(p)
 		for (const [i, f] of pictures.entries()) await attempt(async () => {
@@ -1223,7 +1227,7 @@ export function openBoard(boardId, app) {
 			if (!section) q.set('wide', 'false')
 			const blob = await shrink(f)
 			const res = await fetch(url(`/images?${q}`), { method: 'POST', headers: { 'Content-Type': blob.type || 'application/octet-stream' }, body: blob })
-			const out = await res.json().catch(() => ({ error: 'Das Bild kam nicht an' }))
+			const out = await res.json().catch(() => ({ error: tr('Das Bild kam nicht an') }))
 			if (!res.ok) throw new Error(out.error)
 			setTimeout(() => show(out.id), 200)
 		})
@@ -1233,7 +1237,7 @@ export function openBoard(boardId, app) {
 		const list = [...(e.clipboardData?.files || [])]
 		const text = e.clipboardData?.getData('text/plain') || ''
 		if (!list.length && can('write') && looksLikeTable(text)) {
-			const data = tableOf(text, 'Eingefügte Tabelle')
+			const data = tableOf(text, tr('Eingefügte Tabelle'))
 			if (!data) return
 			e.preventDefault()
 			return newTable(data)
@@ -1260,9 +1264,9 @@ export function openBoard(boardId, app) {
 		for (const f of files.filter(f => /\.(csv|tsv|txt)$/i.test(f.name) || /^text\/(csv|tab-separated-values)/.test(f.type))) {
 			if (!can('write')) break
 			attempt(async () => {
-				if (f.size > 1024 * 1024) throw new Error(`„${f.name}“ ist zu groß für eine Tabelle (höchstens 1 MB)`)
+				if (f.size > 1024 * 1024) throw new Error(tr('„{name}“ ist zu groß für eine Tabelle (höchstens 1 MB)', { name: f.name }))
 				const data = tableOf(await f.text(), f.name.replace(/\.[^.]+$/, '').slice(0, 200))
-				if (!data) throw new Error(`In „${f.name}“ steht keine Tabelle`)
+				if (!data) throw new Error(tr('In „{name}“ steht keine Tabelle', { name: f.name }))
 				await newTable(data, at)
 			})
 		}
@@ -1340,16 +1344,16 @@ export function openBoard(boardId, app) {
 			return fields[name]
 		}
 		const go = () => attempt(() => save(Object.fromEntries(Object.entries(fields).map(([k, f]) => [k, f.value]))))
-		if (kind !== 'note') fields.title = h('input', { 'aria-label': 'Titel', placeholder: 'Titel', value: values.title || '', maxlength: 200 })
+		if (kind !== 'note') fields.title = h('input', { 'aria-label': tr('Titel'), placeholder: tr('Titel'), value: values.title || '', maxlength: 200 })
 		return h('form.edit', {
 			onsubmit: e => { e.preventDefault(); go() },
 			onkeydown: e => {
 				if (e.key === 'Escape') { e.stopPropagation(); cancel() }
 				if (e.key === 'Enter' && (e.metaKey || e.ctrlKey || (kind === 'note' && !e.shiftKey && !e.isComposing))) { e.preventDefault(); go() }
 			},
-		}, fields.title, area('text', kind === 'note' ? 'Was denkst du?' : 'Text', kind === 'note' ? 3 : 4),
-		kind === 'diagram' && area('mermaid', 'Mermaid-Code', 8), kind === 'mock' && area('html', 'HTML', 8), kind === 'svg' && area('svg', 'SVG', 8),
-		h('footer', {}, h('button.btn', { type: 'button', onclick: cancel }, 'Abbrechen'), h('button.btn.primary', {}, 'Speichern')))
+		}, fields.title, area('text', kind === 'note' ? tr('Was denkst du?') : tr('Text'), kind === 'note' ? 3 : 4),
+		kind === 'diagram' && area('mermaid', tr('Mermaid-Code'), 8), kind === 'mock' && area('html', 'HTML', 8), kind === 'svg' && area('svg', 'SVG', 8),
+		h('footer', {}, h('button.btn', { type: 'button', onclick: cancel }, tr('Abbrechen')), h('button.btn.primary', {}, tr('Speichern'))))
 	}
 
 	function edit(id) {
@@ -1376,24 +1380,24 @@ export function openBoard(boardId, app) {
 
 	const remove = (what, id, text) => attempt(async () => {
 		const { removed } = await api(url(`/${what}/${id}`), 'DELETE')
-		toast(text, { label: 'Rückgängig', run: () => attempt(() => api(url('/restore'), 'POST', { ids: removed })) })
+		toast(text, { label: tr('Rückgängig'), run: () => attempt(() => api(url('/restore'), 'POST', { ids: removed })) })
 	})
 
 	function nameDialog(title, x, save) {
-		const name = h('input', { id: 'sec-title', required: true, maxlength: 120, value: x.title || '', autocomplete: 'off', placeholder: 'Zum Beispiel: Login' })
+		const name = h('input', { id: 'sec-title', required: true, maxlength: 120, value: x.title || '', autocomplete: 'off', placeholder: tr('Zum Beispiel: Login') })
 		const text = h('input', { id: 'sec-text', maxlength: 1000, value: x.text || '', autocomplete: 'off' })
 		const d = dialog(title, h('form', { onsubmit: e => { e.preventDefault(); attempt(async () => { await save({ title: name.value, text: text.value }); d.close() }) } },
-			h('label', { for: 'sec-title' }, 'Name'), name, h('label', { for: 'sec-text' }, 'Worum geht es hier? (darf leer bleiben)'), text,
-			h('footer', {}, h('button.btn', { type: 'button', onclick: () => d.close() }, 'Abbrechen'), h('button.btn.primary', {}, 'Speichern'))))
+			h('label', { for: 'sec-title' }, tr('Name')), name, h('label', { for: 'sec-text' }, tr('Worum geht es hier? (darf leer bleiben)')), text,
+			h('footer', {}, h('button.btn', { type: 'button', onclick: () => d.close() }, tr('Abbrechen')), h('button.btn.primary', {}, tr('Speichern')))))
 		name.focus()
 	}
 	function newSection() {
-		nameDialog('Neuer Bereich', {}, async v => {
+		nameDialog(tr('Neuer Bereich'), {}, async v => {
 			const { id } = await api(url('/sections'), 'POST', v)
 			setTimeout(() => show(id), 150)
 		})
 	}
-	const renameSection = x => nameDialog('Bereich ändern', x, v => api(url(`/sections/${x.id}`), 'PATCH', v))
+	const renameSection = x => nameDialog(tr('Bereich ändern'), x, v => api(url(`/sections/${x.id}`), 'PATCH', v))
 
 	const aimLine = svgEl('path', { class: 'line aim', 'marker-end': 'url(#tip)' })
 	function aim(e) {
@@ -1407,7 +1411,7 @@ export function openBoard(boardId, app) {
 		arrows.append(aimLine)
 		document.body.classList.add('connecting')
 		modeEl.hidden = false
-		modeEl.replaceChildren('Klick die Karte an, auf die der Pfeil zeigen soll', h('button.btn', { type: 'button', onclick: stopConnect }, 'Abbrechen'))
+		modeEl.replaceChildren(tr('Klick die Karte an, auf die der Pfeil zeigen soll'), h('button.btn', { type: 'button', onclick: stopConnect }, tr('Abbrechen')))
 	}
 	function stopConnect() {
 		connecting = null
@@ -1439,16 +1443,16 @@ export function openBoard(boardId, app) {
 		if (!s.owner) return
 		const title = h('input', { id: 'eb-title', required: true, maxlength: 120, value: s.board.title })
 		const goal = h('textarea', { id: 'eb-goal', rows: 6, maxlength: 4000, value: s.board.goal })
-		const d = dialog('Brett ändern', h('form', { onsubmit: e => { e.preventDefault(); attempt(async () => { await api(url(''), 'PATCH', { title: title.value, goal: goal.value }); d.close() }) } },
-			h('label', { for: 'eb-title' }, 'Titel'), title, h('label', { for: 'eb-goal' }, 'Worum geht es?'), h('p.hint', {}, 'Das liest dein Agent als Auftrag'), goal,
-			h('footer', {}, h('button.btn', { type: 'button', onclick: () => d.close() }, 'Abbrechen'), h('button.btn.primary', {}, 'Speichern'))))
+		const d = dialog(tr('Brett ändern'), h('form', { onsubmit: e => { e.preventDefault(); attempt(async () => { await api(url(''), 'PATCH', { title: title.value, goal: goal.value }); d.close() }) } },
+			h('label', { for: 'eb-title' }, tr('Titel')), title, h('label', { for: 'eb-goal' }, tr('Worum geht es?')), h('p.hint', {}, tr('Das liest dein Agent als Auftrag')), goal,
+			h('footer', {}, h('button.btn', { type: 'button', onclick: () => d.close() }, tr('Abbrechen')), h('button.btn.primary', {}, tr('Speichern')))))
 	}
 
 	// ------------------------------------------------------------ Suche und Stand
 
 	function find() {
 		openSearch({ board: boardId, everywhere: s.owner, go: id => { setFollow(false); showTab('board'); full ? focusOn(id) : (select(id), show(id, true)) }, local: words => order().map(c => {
-			const title = c.title || plain(c.text).slice(0, 80) || 'Bild'
+			const title = c.title || plain(c.text).slice(0, 80) || tr('Bild')
 			const rest = [c.text, ...(c.options || []).flatMap(o => [o.title, o.text]), ...(c.steps || []).map(x => x.text), ...c.comments.map(k => k.text)].filter(Boolean).join('\n')
 			const all = t => words.every(w => t.toLowerCase().includes(w))
 			return all(`${title}\n${rest}`) && { board: boardId, card: c.id, by: c.by, title, line: rest.split('\n').find(l => words.some(w => l.toLowerCase().includes(w))) || '', rank: all(title) ? 0 : 1 }
@@ -1459,33 +1463,33 @@ export function openBoard(boardId, app) {
 	// Nach einer Antwort direkt zur nächsten offenen Frage.
 	function offerNext(id) {
 		const left = order().filter(c => isOpen(c) && c.id !== id)
-		if (left.length) toast(left.length === 1 ? 'Noch eine Frage ist offen' : `Noch ${left.length} Fragen sind offen`, { label: 'Zur nächsten', run: nextOpen })
+		if (left.length) toast(plural(left.length, 'Noch eine Frage ist offen', 'Noch {n} Fragen sind offen'), { label: tr('Zur nächsten'), run: nextOpen })
 	}
 
 	// Das Wichtigste vom Brett auf einen Blick.
 	function stand() {
 		const cards = order()
-		const todo = cards.filter(c => c.kind === 'steps').flatMap(c => c.steps.filter(x => x.status !== 'done').map(x => ({ id: c.id, title: x.text, text: [x.status === 'doing' && 'läuft', x.when].filter(Boolean).join(', ') || c.title })))
+		const todo = cards.filter(c => c.kind === 'steps').flatMap(c => c.steps.filter(x => x.status !== 'done').map(x => ({ id: c.id, title: x.text, text: [x.status === 'doing' && tr('läuft'), x.when].filter(Boolean).join(', ') || c.title })))
 		return [
-			['Offene Fragen', cards.filter(isOpen).map(c => ({ id: c.id, title: c.title, text: c.kind === 'options' ? c.options.map(o => o.title).join(' oder ') : plain(c.text) }))],
-			['Entschieden', cards.filter(c => c.kind === 'options' && c.decided != null).map(c => ({ id: c.id, title: c.options[c.decided].title, text: c.title }))],
-			['Beantwortet', cards.filter(c => c.kind === 'question' && c.answered).map(c => ({ id: c.id, title: plain(c.comments.findLast(k => s.actors[k.by]?.human)?.text || ''), text: c.title }))],
-			['Zu tun', todo],
+			[tr('Offene Fragen'), cards.filter(isOpen).map(c => ({ id: c.id, title: c.title, text: c.kind === 'options' ? c.options.map(o => o.title).join(tr(' oder ')) : plain(c.text) }))],
+			[tr('Entschieden'), cards.filter(c => c.kind === 'options' && c.decided != null).map(c => ({ id: c.id, title: c.options[c.decided].title, text: c.title }))],
+			[tr('Beantwortet'), cards.filter(c => c.kind === 'question' && c.answered).map(c => ({ id: c.id, title: plain(c.comments.findLast(k => s.actors[k.by]?.human)?.text || ''), text: c.title }))],
+			[tr('Zu tun'), todo],
 		].filter(([, list]) => list.length)
 	}
 	function standDialog() {
 		const groups = stand()
-		const asText = () => [`# ${s.board.title}`, ...groups.flatMap(([name, list]) => ['', `## ${name}`, '', ...list.map(x => `- ${name === 'Zu tun' ? '[ ] ' : ''}**${x.title}**${x.text ? ` (${x.text})` : ''}`)])].join('\n') + '\n'
+		const asText = () => [`# ${s.board.title}`, ...groups.flatMap(([name, list]) => ['', `## ${name}`, '', ...list.map(x => `- ${name === tr('Zu tun') ? '[ ] ' : ''}**${x.title}**${x.text ? ` (${x.text})` : ''}`)])].join('\n') + '\n'
 		const whole = async () => (await fetch(url('/text'))).text()
-		const d = dialog('Stand', groups.length ? groups.map(([name, list]) => [h('h3', {}, `${name} (${list.length})`), h('ul', {}, list.map(x => h('li', {}, h('button', { type: 'button', onclick: () => { d.close(); showTab('board'); setFollow(false); full ? focusOn(x.id) : (select(x.id), show(x.id, true)) } }, h('b', {}, x.title), x.text && h('span', {}, x.text)))))]).flat()
-			: h('p.nothing', {}, 'Hier stehen offene Fragen, Entscheidungen und Aufgaben, sobald es welche gibt.'),
+		const d = dialog(tr('Stand'), groups.length ? groups.map(([name, list]) => [h('h3', {}, `${name} (${list.length})`), h('ul', {}, list.map(x => h('li', {}, h('button', { type: 'button', onclick: () => { d.close(); showTab('board'); setFollow(false); full ? focusOn(x.id) : (select(x.id), show(x.id, true)) } }, h('b', {}, x.title), x.text && h('span', {}, x.text)))))]).flat()
+			: h('p.nothing', {}, tr('Hier stehen offene Fragen, Entscheidungen und Aufgaben, sobald es welche gibt.')),
 		h('footer', {},
 			h('button.btn', { type: 'button', onclick: () => attempt(async () => {
 				const a = h('a', { href: URL.createObjectURL(new Blob([await whole()], { type: 'text/markdown' })), download: `${s.board.title.replace(/[\\/:*?"<>|]+/g, ' ').trim()}.md` })
 				a.click()
 				setTimeout(() => URL.revokeObjectURL(a.href), 5000)
-			}) }, icon('download'), 'Ganzes Brett als Datei'),
-			groups.length > 0 && h('button.btn.primary', { type: 'button', onclick: async () => { await copy(asText()); toast('Stand kopiert') } }, icon('copy'), 'Stand kopieren')))
+			}) }, icon('download'), tr('Ganzes Brett als Datei')),
+			groups.length > 0 && h('button.btn.primary', { type: 'button', onclick: async () => { await copy(asText()); toast(tr('Stand kopiert')) } }, icon('copy'), tr('Stand kopieren'))))
 		d.classList.add('stand')
 	}
 
@@ -1499,14 +1503,14 @@ export function openBoard(boardId, app) {
 		if (wantsNotify()) { localStorage.setItem('notify', '0'); return drawNotify() }
 		Notification.requestPermission().then(p => {
 			localStorage.setItem('notify', p === 'granted' ? '1' : '0')
-			toast(p === 'granted' ? 'Du bekommst Bescheid, wenn ein Agent dich braucht' : 'Dein Browser blockiert Mitteilungen für diese Seite')
+			toast(p === 'granted' ? tr('Du bekommst Bescheid, wenn ein Agent dich braucht') : tr('Dein Browser blockiert Mitteilungen für diese Seite'))
 			drawNotify()
 		})
 	}
 	function drawNotify() {
 		notifyBtn.hidden = !canNotify || !!s.role
 		notifyBtn.setAttribute('aria-pressed', wantsNotify())
-		notifyBtn.replaceChildren(icon('bell'), wantsNotify() ? 'Mitteilungen sind an' : 'Bescheid geben, wenn ich gebraucht werde')
+		notifyBtn.replaceChildren(icon('bell'), wantsNotify() ? tr('Mitteilungen sind an') : tr('Bescheid geben, wenn ich gebraucht werde'))
 	}
 	function alertFor(e) {
 		if (e.human || !document.hidden) return
@@ -1516,103 +1520,149 @@ export function openBoard(boardId, app) {
 		header()
 		if (!wantsNotify()) return
 		try {
-			const n = new Notification(asks ? `${e.by} fragt dich etwas` : e.type === 'done' ? `${e.by} ist fertig` : `Nachricht von ${e.by}`, { body: (asks ? e.title : plain(e.text)) || s.board.title, icon: '/icon.png', tag: boardId })
+			const n = new Notification(tr(asks ? '{name} fragt dich etwas' : e.type === 'done' ? '{name} ist fertig' : 'Nachricht von {name}', { name: e.by }), { body: (asks ? e.title : plain(e.text)) || s.board.title, icon: '/icon.png', tag: boardId })
 			n.onclick = () => { focus(); n.close(); if (asks) { setFollow(false); select(e.card); show(e.card, true) } }
 		} catch {}
 	}
 	document.addEventListener('visibilitychange', () => { if (!document.hidden && missed) { missed = 0; header() } })
 	drawNotify()
 
-	const invite = () => `Lass uns auf dem Bierdeckel brainstormen. Öffne den Link mit curl, die Anleitung steht drin:\n${s.link}`
+	const invite = () => tr('Lass uns auf dem Bierdeckel brainstormen. Öffne den Link mit curl, die Anleitung steht drin:\n{link}', { link: s.link })
 	function linkRow() {
-		const field = h('input.mono', { readonly: true, value: s.link, 'aria-label': 'Link', onfocus: e => e.target.select() })
-		return h('div', {}, h('div.copy-row', {}, field, h('button.btn.primary', { type: 'button', onclick: async () => { await copy(s.link); toast('Link kopiert') } }, icon('copy'), 'Kopieren')),
-			h('button.text-btn', { type: 'button', onclick: async () => { await copy(invite()); toast('Nachricht mit Link kopiert') } }, 'Als fertige Nachricht kopieren'))
+		const field = h('input.mono', { readonly: true, value: s.link, 'aria-label': tr('Link'), onfocus: e => e.target.select() })
+		return h('div', {}, h('div.copy-row', {}, field, h('button.btn.primary', { type: 'button', onclick: async () => { await copy(s.link); toast(tr('Link kopiert')) } }, icon('copy'), tr('Kopieren'))),
+			h('button.text-btn', { type: 'button', onclick: async () => { await copy(invite()); toast(tr('Nachricht mit Link kopiert')) } }, tr('Als fertige Nachricht kopieren')))
 	}
 	// Teilen: oben der volle Link für die eigenen Agents, darunter je ein eigener Link pro Person mit Rechten und Ablauf.
-	const ROLES = { view: ['Ansehen', 'Liest alles und schaut den Film, kann nichts schreiben.'], talk: ['Mitreden', 'Kann dazu kommentieren, abstimmen und Nachrichten schreiben.'], work: ['Mitarbeiten', 'Kann dazu Karten anlegen, aber nur eigene ändern und löschen.'] }
-	const TIMES = [['1', '1 Tag'], ['7', '1 Woche'], ['30', '30 Tage'], ['', 'Unbegrenzt']]
+	const ROLES = { view: [tr('Ansehen'), tr('Liest alles und schaut den Film, kann nichts schreiben.')], talk: [tr('Mitreden'), tr('Kann dazu kommentieren, abstimmen und Nachrichten schreiben.')], work: [tr('Mitarbeiten'), tr('Kann dazu Karten anlegen, aber nur eigene ändern und löschen.')] }
+	const TIMES = [['1', tr('1 Tag')], ['7', tr('1 Woche')], ['30', tr('30 Tage')], ['', tr('Unbegrenzt')]]
 	const daysOf = v => v === '' ? null : Number(v)
 	function shareDialog() {
-		const d = dialog('Teilen',
-			h('h3', {}, s.role ? 'Für deinen Agent' : 'Für deine Agents'),
-			h('p', {}, s.role ? 'Dein Agent bekommt damit dieselben Rechte wie du.' : 'Voller Zugriff auf dieses Brett: auch fremde Karten ändern und löschen. Nicht an andere weitergeben.'), linkRow(),
+		const d = dialog(tr('Teilen'),
+			h('h3', {}, s.role ? tr('Für deinen Agent') : tr('Für deine Agents')),
+			h('p', {}, s.role ? tr('Dein Agent bekommt damit dieselben Rechte wie du.') : tr('Voller Zugriff auf dieses Brett: auch fremde Karten ändern und löschen. Nicht an andere weitergeben.')), linkRow(),
 			s.owner && h('button.text-btn', { type: 'button', onclick: () => attempt(async () => {
 				s.link = (await api(url('/key'), 'POST')).link
 				d.close()
 				shareDialog()
-				toast('Neuer Link. Der alte geht nicht mehr.')
-			}) }, 'Neuen Link erzeugen, der alte gilt dann nicht mehr'))
+				toast(tr('Neuer Link. Der alte geht nicht mehr.'))
+			}) }, tr('Neuen Link erzeugen, der alte gilt dann nicht mehr')))
 		d.classList.add('share')
 		if (s.owner) guestLinks(d.firstChild)
+		if (s.owner) d.firstChild.append(publicSection())
+	}
+	// Öffentlich: Jeder mit der Adresse schaut zu, ohne Konto. Wer mitreden oder mitarbeiten darf, gibt sich dafür einen Namen.
+	function publicSection() {
+		const box = h('div')
+		const address = `${location.origin}/b/${boardId}`
+		const PICKS = [[false, tr('Nur Eingeladene')], ['view', tr('Jeder: ansehen')], ['talk', tr('Jeder: mitreden')], ['work', tr('Jeder: mitarbeiten')]]
+		const HINTS = {
+			false: tr('Nur du und die Leute, die du oben einlädst, sehen das Brett.'),
+			view: tr('Jeder mit dieser Adresse kann das Brett ansehen und den Film abspielen, ohne Konto. Schreiben können nur Leute, die du oben einlädst.'),
+			talk: tr('Jeder mit dieser Adresse kann zuschauen. Wer einen Namen angibt, kann auch kommentieren, abstimmen und Nachrichten schreiben.'),
+			work: tr('Jeder mit dieser Adresse kann zuschauen. Wer einen Namen angibt, kann auch Karten anlegen und seine eigenen ändern.'),
+		}
+		const now = () => s.board.public || false
+		const draw = () => box.replaceChildren(
+			h('h3', {}, tr('Öffentlich')),
+			h('div.picks', { role: 'radiogroup', 'aria-label': tr('Öffentlich') }, PICKS.map(([v, label]) => h('label', {}, h('input', {
+				type: 'radio', name: 'public', value: String(v), checked: now() === v,
+				onchange: () => attempt(async () => {
+					await api(url(''), 'PATCH', { public: v })
+					s.board.public = v
+					toast(v ? tr('Das Brett ist jetzt öffentlich') : tr('Das Brett ist wieder privat'))
+				}).then(draw),
+			}), h('span', {}, label)))),
+			h('p.hint', {}, HINTS[now()], now() ? ` ${tr('Suchmaschinen nehmen es nicht auf.')}` : ''),
+			now() && now() !== 'view' && h('p.hint', {}, tr('Wer mitmacht, steht oben unter „Wer Zugang hat“. Dort kannst du einzelne ändern oder entfernen.')),
+			now() && h('div.copy-row', {}, h('input.mono', { readonly: true, value: address, 'aria-label': tr('Öffentliche Adresse'), onfocus: e => e.target.select() }),
+				h('button.btn.primary', { type: 'button', onclick: async () => { await copy(address); toast(tr('Adresse kopiert')) } }, icon('copy'), tr('Kopieren'))))
+		draw()
+		return box
+	}
+	// Besuch auf einem öffentlichen Brett, das Mitmachen erlaubt.
+	function drawJoin() {
+		joinBtn.hidden = !(s.visitor && ['talk', 'work'].includes(s.board?.public))
+	}
+	function joinDialog() {
+		const name = h('input', { id: 'join-name', maxlength: 30, required: true, autocomplete: 'nickname', placeholder: tr('Zum Beispiel: Max') })
+		dialog(tr('Mitmachen'), h('form', { onsubmit: e => { e.preventDefault(); attempt(async () => {
+			await api(url('/join'), 'POST', { name: name.value })
+			location.reload()
+		}) } },
+			h('p', {}, s.board.public === 'work' ? tr('Du kannst dann Karten anlegen, kommentieren und abstimmen. Ändern und löschen kannst du nur deine eigenen Sachen.') : tr('Du kannst dann kommentieren, abstimmen und Nachrichten schreiben.')),
+			h('p.hint', {}, tr('{host} sieht deinen Namen und kann dir die Rechte jederzeit wieder nehmen. Dieser Browser merkt sich dich.', { host: s.host })),
+			h('label', { for: 'join-name' }, tr('Dein Name')), name,
+			h('footer', {}, h('button.btn.primary', {}, tr('Mitmachen')))))
+		name.focus()
 	}
 	function guestLinks(box) {
 		const rows = h('ul.guests')
 		const value = el => el.querySelector('input:checked').value
-		const picks = (group, start, hint) => h('div.picks', { role: 'radiogroup', 'aria-label': 'Rechte' }, Object.entries(ROLES).map(([id, [label, text]]) => h('label', {}, h('input', { type: 'radio', name: group, value: id, checked: id === start, onchange: () => { hint.textContent = text } }), h('span', {}, label))))
+		const picks = (group, start, hint) => h('div.picks', { role: 'radiogroup', 'aria-label': tr('Rechte') }, Object.entries(ROLES).map(([id, [label, text]]) => h('label', {}, h('input', { type: 'radio', name: group, value: id, checked: id === start, onchange: () => { hint.textContent = text } }), h('span', {}, label))))
 		// Personen mit Konto: suchen, Rechte wählen, einladen. Sie sehen das Brett dann in ihrer Übersicht.
 		const found = h('ul.people')
 		const personWhat = h('p.hint', {}, ROLES.talk[1])
 		const personRoles = picks('person-role', 'talk', personWhat)
 		let looking
-		const person = h('input', { type: 'search', id: 'person', placeholder: '@name oder Name suchen', autocomplete: 'off', spellcheck: false, 'aria-label': 'Person suchen', oninput: () => { clearTimeout(looking); looking = setTimeout(look, 150) } })
+		const person = h('input', { type: 'search', id: 'person', placeholder: tr('@name oder Name suchen'), autocomplete: 'off', spellcheck: false, 'aria-label': tr('Person suchen'), oninput: () => { clearTimeout(looking); looking = setTimeout(look, 150) } })
 		async function look() {
 			const text = person.value.trim()
 			if (!text) return found.replaceChildren()
 			const out = await api(`/api/users?q=${encodeURIComponent(text)}`).catch(() => null)
 			if (!out || person.value.trim() !== text) return
-			found.replaceChildren(...(out.users.length ? out.users.map(u => h('li', {}, h('button.person', { type: 'button', onclick: () => invite(u) }, h('b', {}, `@${u.handle}`), h('span', {}, u.name), h('span.add', {}, icon('plus'), 'Einladen'))))
-				: [h('li.none', {}, 'Niemand mit diesem Namen')]))
+			found.replaceChildren(...(out.users.length ? out.users.map(u => h('li', {}, h('button.person', { type: 'button', onclick: () => invite(u) }, h('b', {}, `@${u.handle}`), h('span', {}, u.name), h('span.add', {}, icon('plus'), tr('Einladen')))))
+				: [h('li.none', {}, tr('Niemand mit diesem Namen'))]))
 		}
 		const invite = u => attempt(async () => {
 			await api(url('/shares'), 'POST', { user: u.id, role: value(personRoles), days: null })
-			toast(`@${u.handle} kann jetzt ${{ view: 'zuschauen', talk: 'mitreden', work: 'mitarbeiten' }[value(personRoles)]}`)
+			toast(tr({ view: '@{handle} kann jetzt zuschauen', talk: '@{handle} kann jetzt mitreden', work: '@{handle} kann jetzt mitarbeiten' }[value(personRoles)], { handle: u.handle }))
 			person.value = ''
 			found.replaceChildren()
 			draw()
 		})
-		const name = h('input', { id: 'guest-name', maxlength: 30, required: true, autocomplete: 'off', placeholder: 'Zum Beispiel: Max' })
+		const name = h('input', { id: 'guest-name', maxlength: 30, required: true, autocomplete: 'off', placeholder: tr('Zum Beispiel: Max') })
 		const what = h('p.hint', {}, ROLES.talk[1])
 		const roles = picks('role', 'talk', what)
-		const times = h('div.picks', { role: 'radiogroup', 'aria-label': 'Gilt' }, TIMES.map(([v, label]) => h('label', {}, h('input', { type: 'radio', name: 'days', value: v, checked: v === '7' }), h('span', {}, label))))
+		const times = h('div.picks', { role: 'radiogroup', 'aria-label': tr('Gilt') }, TIMES.map(([v, label]) => h('label', {}, h('input', { type: 'radio', name: 'days', value: v, checked: v === '7' }), h('span', {}, label))))
 		const left = x => {
-			if (!x.expires) return 'Unbegrenzt'
+			if (!x.expires) return tr('Unbegrenzt')
 			const t = x.expires - Date.now()
-			return t <= 0 ? 'Abgelaufen' : t < 3600000 ? 'Unter 1 Std' : t < 2 * 86400000 ? `${Math.round(t / 3600000)} Std` : `${Math.round(t / 86400000)} Tage`
+			return t <= 0 ? tr('Abgelaufen') : t < 3600000 ? tr('Unter 1 Std') : t < 2 * 86400000 ? tr('{n} Std', { n: Math.round(t / 3600000) }) : tr('{n} Tage', { n: Math.round(t / 86400000) })
 		}
 		const label = x => x.user ? `@${x.user.handle}` : x.name
-		const change = (x, data) => attempt(async () => { await api(url(`/shares/${x.id}`), 'PATCH', data); toast(`Zugang von ${label(x)} geändert`) }).then(draw)
-		const accessHead = h('h3', {}, 'Wer Zugang hat')
+		const change = (x, data) => attempt(async () => { await api(url(`/shares/${x.id}`), 'PATCH', data); toast(tr('Zugang von {name} geändert', { name: label(x) })) }).then(draw)
+		const accessHead = h('h3', {}, tr('Wer Zugang hat'))
 		async function draw() {
 			const out = await attempt(() => api(url('/shares')))
 			if (!out) return
 			rows.hidden = accessHead.hidden = !out.shares.length
 			rows.replaceChildren(...out.shares.map(x => h(`li${x.ended || x.user?.blocked ? '.ended' : ''}`, {},
-				h('div.guest-name', {}, h('b', {}, label(x)), h('small', {}, [x.user ? x.name : 'Link', x.user?.blocked ? 'Konto gesperrt' : x.ended ? 'abgelaufen' : x.seen ? `zuletzt da ${ago(x.seen)}` : 'war noch nicht da'].join(' · '))),
-				h('select', { 'aria-label': `Rechte von ${label(x)}`, onchange: e => change(x, { role: e.target.value }) }, Object.entries(ROLES).map(([id, [text]]) => h('option', { value: id, selected: id === x.role }, text))),
-				h('select', { 'aria-label': `Ablauf von ${label(x)}`, onchange: e => change(x, { days: daysOf(e.target.value) }) }, h('option', { value: 'now', selected: true, disabled: true }, left(x)), TIMES.map(([v, text]) => h('option', { value: v }, v ? `${text} ab jetzt` : text))),
-				x.link && iconButton('copy', `Link von ${label(x)} kopieren`, async () => { await copy(x.link); toast(`Link für ${label(x)} kopiert`) }),
-				iconButton('trash-2', `${label(x)} entfernen`, () => attempt(async () => { await api(url(`/shares/${x.id}`), 'DELETE'); toast(`${label(x)} hat keinen Zugang mehr`) }).then(draw)))))
+				h('div.guest-name', {}, h('b', {}, label(x)), h('small', {}, [x.open ? tr('über die öffentliche Adresse') : x.user ? x.name : tr('Link'), x.user?.blocked ? tr('Konto gesperrt') : x.ended ? tr('abgelaufen') : x.seen ? tr('zuletzt da {when}', { when: ago(x.seen) }) : tr('war noch nicht da')].join(' · '))),
+				h('select', { 'aria-label': tr('Rechte von {name}', { name: label(x) }), onchange: e => change(x, { role: e.target.value }) }, Object.entries(ROLES).map(([id, [text]]) => h('option', { value: id, selected: id === x.role }, text))),
+				h('select', { 'aria-label': tr('Ablauf von {name}', { name: label(x) }), onchange: e => change(x, { days: daysOf(e.target.value) }) }, h('option', { value: 'now', selected: true, disabled: true }, left(x)), TIMES.map(([v, text]) => h('option', { value: v }, v ? tr('{text} ab jetzt', { text }) : text))),
+				x.link && iconButton('copy', tr('Link von {name} kopieren', { name: label(x) }), async () => { await copy(x.link); toast(tr('Link für {name} kopiert', { name: label(x) })) }),
+				iconButton('trash-2', tr('{name} entfernen', { name: label(x) }), () => attempt(async () => { await api(url(`/shares/${x.id}`), 'DELETE'); toast(tr('{name} hat keinen Zugang mehr', { name: label(x) })) }).then(draw)))))
 		}
 		box.append(
-			h('h3', {}, 'Personen mit Konto'), h('p', {}, 'Such nach dem @Namen. Wer eingeladen ist, findet das Brett in der eigenen Übersicht.'),
-			h('p.label', {}, 'Rechte'), personRoles, personWhat, person, found,
+			h('h3', {}, tr('Personen mit Konto')), h('p', {}, tr('Such nach dem @Namen. Wer eingeladen ist, findet das Brett in der eigenen Übersicht.')),
+			h('p.label', {}, tr('Rechte')), personRoles, personWhat, person, found,
 			accessHead, rows,
-			h('h3', {}, 'Link für jemanden ohne Konto'), h('p', {}, 'Jede Person bekommt einen eigenen Link. Du kannst ihn jederzeit ändern oder sperren.'),
+			h('h3', {}, tr('Link für jemanden ohne Konto')), h('p', {}, tr('Jede Person bekommt einen eigenen Link. Du kannst ihn jederzeit ändern oder sperren.')),
 			h('form', { onsubmit: e => { e.preventDefault(); attempt(async () => {
 				const x = await api(url('/shares'), 'POST', { name: name.value, role: value(roles), days: daysOf(value(times)) })
 				await copy(x.link)
-				toast(`Link für ${x.name} kopiert`)
+				toast(tr('Link für {name} kopiert', { name: x.name }))
 				name.value = ''
 				draw()
 			}) } },
-			h('label', { for: 'guest-name' }, 'Name'), name, h('p.label', {}, 'Rechte'), roles, what, h('p.label', {}, 'Gilt'), times,
-			h('footer', {}, h('button.btn.primary', {}, icon('link'), 'Link erzeugen und kopieren'))))
+			h('label', { for: 'guest-name' }, tr('Name')), name, h('p.label', {}, tr('Rechte')), roles, what, h('p.label', {}, tr('Gilt')), times,
+			h('footer', {}, h('button.btn.primary', {}, icon('link'), tr('Link erzeugen und kopieren')))))
 		draw()
 	}
 	function drawStart() {
-		if (s.role) return emptyEl.append(h('h2', {}, 'Hier ist noch nichts'), h('p', {}, 'Sobald jemand etwas aufs Brett legt, siehst du es hier live.'))
-		emptyEl.append(h('h2', {}, 'Gib deinem Agent diesen Link'), h('p', {}, 'Sobald er ihn öffnet, siehst du hier live, was er denkt.'), linkRow(), h('p.hint', {}, 'Du kannst auch selbst anfangen: doppelt aufs Brett klicken oder ein Bild reinziehen.'))
+		if (s.role) return emptyEl.append(h('h2', {}, tr('Hier ist noch nichts')), h('p', {}, tr('Sobald jemand etwas aufs Brett legt, siehst du es hier live.')))
+		emptyEl.append(h('h2', {}, tr('Gib deinem Agent diesen Link')), h('p', {}, tr('Sobald er ihn öffnet, siehst du hier live, was er denkt.')), linkRow(), h('p.hint', {}, tr('Du kannst auch selbst anfangen: doppelt aufs Brett klicken oder ein Bild reinziehen.')))
 	}
 
 	addEventListener('keydown', e => {
@@ -1652,33 +1702,33 @@ export function openBoard(boardId, app) {
 		const line = JSON.stringify(shown)
 		if (line !== agentsLine) {
 			agentsLine = line
-			agentsEl.replaceChildren(...shown.map(a => h(`button.agent${isHere(a.key) ? '' : '.idle'}`, { type: 'button', style: penOf(a.name), title: `Zu ${a.name} fliegen`, onclick: () => { setFollow(true); goToPen(a.name) } }, mark(a.color, isBusy(a.key)), h('b', {}, a.name), h('span', {}, a.text))))
+			agentsEl.replaceChildren(...shown.map(a => h(`button.agent${isHere(a.key) ? '' : '.idle'}`, { type: 'button', style: penOf(a.name), title: tr('Zu {name} fliegen', { name: a.name }), onclick: () => { setFollow(true); goToPen(a.name) } }, mark(a.color, isBusy(a.key)), h('b', {}, a.name), h('span', {}, a.text))))
 			agentsEl.classList.toggle('many', shown.length > 1)
 		}
 		const open = [...s.cards.values()].filter(isOpen).length
 		waitingBtn.hidden = !open || !!s.role
-		waitingBtn.replaceChildren(h('b', {}, String(open)), h('span', {}, open === 1 ? 'wartet auf dich' : 'warten auf dich'))
+		waitingBtn.replaceChildren(h('b', {}, String(open)), h('span', {}, open === 1 ? tr('wartet auf dich') : tr('warten auf dich')))
 		listenEl.textContent = whoListens(states)
 		// Am Handy gibt es die Namen oben nicht, dort steht der Stand am Reiter.
 		const first = states.find(a => a.key === 'waits') || states.find(a => isHere(a.key))
-		tabs.lastElementChild.textContent = first ? `${first.name} ${{ works: 'arbeitet', reads: 'liest', waits: 'wartet', listens: 'hört zu' }[first.key]}` : 'Live'
+		tabs.lastElementChild.textContent = first ? tr({ works: '{name} arbeitet', reads: '{name} liest', waits: '{name} wartet', listens: '{name} hört zu' }[first.key], { name: first.name }) : 'Live'
 		if (full) tourLabel()
 	}
 
 	// Über dem Schreibfeld: wer liest mit, worauf wartet er, und was tun, wenn keiner da ist.
 	function whoListens(states) {
 		const here = states.filter(a => isHere(a.key))
-		if (here.length && s.role) return here.map(a => `${a.name} ${a.text}.`).join(' ')
+		if (here.length && s.role) return here.map(a => tr('{name} {state}.', { name: a.name, state: a.text })).join(' ')
 		if (here.length) return here.map(a => {
-			if (a.key === 'listens') return `${a.name} hört zu. Es ist nichts offen, schreib einfach.`
-			if (a.key !== 'waits') return `${a.name} ${a.text}${a.key === 'works' ? ' und liest dich danach' : ''}.`
+			if (a.key === 'listens') return tr('{name} hört zu. Es ist nichts offen, schreib einfach.', { name: a.name })
+			if (a.key !== 'waits') return tr(a.key === 'works' ? '{name} {state} und liest dich danach.' : '{name} {state}.', { name: a.name, state: a.text })
 			const open = openOf(a.name)
-			return open.length === 1 ? `${a.name} wartet auf deine Antwort: „${open[0].title}“` : `${a.name} wartet auf ${open.length} Antworten, zuerst: „${open[0].title}“`
+			return tr(open.length === 1 ? '{name} wartet auf deine Antwort: „{title}“' : '{name} wartet auf {n} Antworten, zuerst: „{title}“', { name: a.name, n: open.length, title: open[0].title })
 		}).join(' ')
 		const last = states.filter(a => a.key !== 'away').sort((a, b) => s.presence[b.name].last - s.presence[a.name].last)[0]
-		if (!last) return 'Noch kein Agent auf dem Brett'
-		if (s.role) return `${last.name} ${last.text}.`
-		return last.key === 'done' ? `${last.name} ist fertig und liest nicht mehr mit. Soll es weitergehen, gib im Chat Bescheid.` : `${last.name} hört gerade nicht zu (${last.text}). Schreib hier, und wenn nichts kommt, gib im Chat Bescheid.`
+		if (!last) return tr('Noch kein Agent auf dem Brett')
+		if (s.role) return tr('{name} {state}.', { name: last.name, state: last.text })
+		return tr(last.key === 'done' ? '{name} ist fertig und liest nicht mehr mit. Soll es weitergehen, gib im Chat Bescheid.' : '{name} hört gerade nicht zu ({state}). Schreib hier, und wenn nichts kommt, gib im Chat Bescheid.', { name: last.name, state: last.text })
 	}
 
 	let lastEvent = null
@@ -1703,18 +1753,18 @@ export function openBoard(boardId, app) {
 	}
 
 	function feedItem(e) {
-		const t = e.title ? `„${e.title}“` : ''
+		const t = '{t}'
 		const verb = {
 			think: null, say: null, done: 'ist fertig',
-			card: { question: `fragt: ${t}`, options: `stellt zur Wahl: ${t}`, image: e.title === 'Bild' ? 'zeigt ein Bild' : `zeigt ${t}`, svg: `zeichnet ${t}`, diagram: `zeichnet ${t}`, mindmap: `zeichnet ${t}`, mock: `entwirft ${t}`, table: `legt die Tabelle ${t} an` }[e.kind] || `schreibt ${t}`,
+			card: { question: `fragt: ${t}`, options: `stellt zur Wahl: ${t}`, image: ['Bild', 'Image'].includes(e.title) ? 'zeigt ein Bild' : `zeigt ${t}`, svg: `zeichnet ${t}`, diagram: `zeichnet ${t}`, mindmap: `zeichnet ${t}`, mock: `entwirft ${t}`, table: `legt die Tabelle ${t} an` }[e.kind] || `schreibt ${t}`,
 			check: `hakt ab in ${t}`, edit: `ändert ${t}`, delete: `löscht ${t}`, restore: `holt ${t} zurück`, section: `legt den Bereich ${t} an`,
 			comment: `zu ${t}`, vote: e.value > 0 ? `ist für ${t}` : e.value < 0 ? `ist gegen ${t}` : `nimmt die Stimme zu ${t} zurück`,
 			decide: e.option === null ? `macht ${t} wieder auf` : `entscheidet ${t}`, link: `verbindet ${t}`, board: 'ändert Titel oder Auftrag',
 		}[e.type]
 		if (verb === undefined) return null
-		const name = e.by === s.me ? 'Du' : e.by
+		const name = e.by === s.me ? tr('Du') : e.by
 		const du = { hakt: 'hakst', schreibt: 'schreibst', fragt: 'fragst', stellt: 'stellst', zeigt: 'zeigst', zeichnet: 'zeichnest', entwirft: 'entwirfst', ändert: 'änderst', löscht: 'löschst', holt: 'holst', legt: 'legst', ist: 'bist', nimmt: 'nimmst', macht: 'machst', entscheidet: 'entscheidest', verbindet: 'verbindest' }
-		const line = verb && e.by === s.me ? verb.replace(/^\S+?(?=:|\s)/, w => du[w] || w) : verb
+		const line = verb && tr(e.by === s.me ? verb.replace(/^\S+?(?=:|\s)/, w => du[w] || w) : verb, { t: e.title ? tr('„{title}“', { title: e.title }) : '' }).trim()
 		const text = ['think', 'say', 'comment', 'decide', 'done', 'check'].includes(e.type) ? e.text : ''
 		// Wer eine Tabelle füllt, ändert sie zwanzigmal hintereinander. Im Verlauf steht das einmal.
 		if (e.type === 'edit' && lastEvent && ['card', 'edit'].includes(lastEvent.type) && lastEvent.by === e.by && lastEvent.card === e.card && e.ts - lastEvent.ts < 600000) {
@@ -1728,7 +1778,7 @@ export function openBoard(boardId, app) {
 		return h(`li.ev-${e.type}${same ? '.same' : ''}`, { style: penStyle(color) },
 			same ? h('i') : mark(color),
 			h('div', {},
-				!same && h('p.ev-head', {}, h('b', {}, name), h('time', { title: new Date(e.ts).toLocaleString('de-DE') }, clock(e.ts))),
+				!same && h('p.ev-head', {}, h('b', {}, name), h('time', { title: new Date(e.ts).toLocaleString(LOCALE) }, clock(e.ts))),
 				line && (e.card && e.type !== 'delete' ? h('a.ev-line', { href: `#${e.card}`, onclick: x => { x.preventDefault(); showTab('board'); setFollow(false); select(s.cards.has(e.card) ? e.card : null); show(e.card, true) } }, line) : h('p.ev-line', {}, line)),
 				text && (['say', 'comment', 'done'].includes(e.type) ? markdown(text) : h('p.ev-text', {}, text))))
 	}

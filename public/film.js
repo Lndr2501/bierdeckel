@@ -1,4 +1,5 @@
 import { api, toast } from './util.js'
+import { t } from './i18n.js'
 
 // Regie für Film und Mitlaufen: immer eine Szene nach der anderen.
 // Weiter geht es erst, wenn die Kamera da ist, die Stimme ausgeredet hat und genug Zeit zum Lesen war.
@@ -54,7 +55,7 @@ export function createFilm({ url, host, captionEl }) {
 		audio.src = s.src
 		talk.chars = talk.lines.reduce((n, l) => n + l.length, 0)
 		try { await audio.play() } catch (e) {
-			if (e.name === 'NotAllowedError') toast('Dein Browser sperrt den Ton. Klick einmal aufs Bild, dann spreche ich weiter.')
+			if (e.name === 'NotAllowedError') toast(t('Dein Browser sperrt den Ton. Klick einmal aufs Bild, dann spreche ich weiter.'))
 			mine.silent = true
 		}
 	}

@@ -24,31 +24,32 @@ function lookup(host, options, done) {
 
 export function fetchImage(address, hops = 0) {
 	return new Promise((resolve, reject) => {
-		const no = text => reject(Object.assign(new Error(text), { status: 400 }))
+		// Meldungen englisch mit {platzhaltern}; der Server übersetzt sie beim Senden (messages-de.mjs).
+		const no = (text, vars) => reject(Object.assign(new Error(vars ? text.replace(/\{(\w+)\}/g, (m, k) => vars[k] ?? m) : text), { status: 400, template: text, vars }))
 		let url
 		try {
 			url = new URL(address)
 		} catch {
-			return no('"url" ist keine gültige Adresse')
+			return no('"url" is not a valid address')
 		}
-		if (!/^https?:$/.test(url.protocol) || url.port || url.username) return no('"url" muss eine normale http- oder https-Adresse ohne Port sein')
+		if (!/^https?:$/.test(url.protocol) || url.port || url.username) return no('"url" must be a plain http or https address without a port')
 		const host = url.hostname.replace(/^\[|\]$/g, '')
-		if (isIP(host) && !isPublic(host)) return no('Bilder aus privaten Netzen gehen nicht')
+		if (isIP(host) && !isPublic(host)) return no('Images from private networks are not allowed')
 		const req = (url.protocol === 'https:' ? https : http).get(url, { lookup, headers: { 'User-Agent': 'Mozilla/5.0 (compatible; Bierdeckel/2.0)', Accept: 'image/webp,image/png,image/jpeg,image/gif' } }, res => {
 			if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
 				res.resume()
-				if (hops >= 4) return no('Das Bild leitet zu oft weiter')
+				if (hops >= 4) return no('The image redirects too often')
 				let next
 				try {
 					next = new URL(res.headers.location, url).href
 				} catch {
-					return no('Das Bild leitet auf eine ungültige Adresse weiter')
+					return no('The image redirects to an invalid address')
 				}
 				return fetchImage(next, hops + 1).then(resolve, reject)
 			}
 			if (res.statusCode !== 200) {
 				res.resume()
-				return no(`Die Bildadresse antwortet mit ${res.statusCode}. Nimm die direkte Adresse der Bilddatei oder lade sie über /images hoch.`)
+				return no('The image address answers with {status}. Use the direct address of the image file or upload it via /images.', { status: res.statusCode })
 			}
 			const chunks = []
 			let size = 0
@@ -56,19 +57,19 @@ export function fetchImage(address, hops = 0) {
 				size += c.length
 				if (size > LIMIT) {
 					req.destroy()
-					return no('Das Bild ist größer als 12 MB')
+					return no('The image is larger than 12 MB')
 				}
 				chunks.push(c)
 			})
 			res.on('end', () => {
 				const data = Buffer.concat(chunks)
 				const type = sniff(data)
-				type ? resolve({ data, type }) : no('Unter der Adresse liegt kein PNG, JPEG, WebP oder GIF. Nimm die direkte Adresse der Bilddatei, nicht die der Webseite.')
+				type ? resolve({ data, type }) : no('There is no PNG, JPEG, WebP or GIF at that address. Use the direct address of the image file, not of the web page.')
 			})
-			res.on('error', () => no('Das Bild ließ sich nicht laden'))
+			res.on('error', () => no('The image could not be loaded'))
 		})
-		req.setTimeout(15000, () => req.destroy(new Error('Zeitüberschreitung')))
-		req.on('error', e => no(e.code === 'EPRIVATE' ? 'Bilder aus privaten Netzen gehen nicht' : `Das Bild ließ sich nicht laden (${e.code || e.message})`))
+		req.setTimeout(15000, () => req.destroy(new Error('timeout')))
+		req.on('error', e => e.code === 'EPRIVATE' ? no('Images from private networks are not allowed') : no('The image could not be loaded ({error})', { error: e.code || e.message }))
 	})
 }
 
